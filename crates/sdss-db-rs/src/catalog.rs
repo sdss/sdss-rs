@@ -46,6 +46,27 @@ pub fn table_columns(
     Ok(columns)
 }
 
+/// Columns of the primary key of a table, in key order. `None` if the table has no
+/// primary key or does not exist.
+pub fn primary_key(
+    client: &mut Client,
+    table: &TableName,
+) -> Result<Option<Vec<String>>, postgres::Error> {
+    let rows = client.query(
+        "SELECT a.attname::text
+         FROM pg_index i
+         JOIN pg_class c ON c.oid = i.indrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+         JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+         WHERE i.indisprimary AND n.nspname = $1 AND c.relname = $2
+         ORDER BY k.ord",
+        &[&table.schema, &table.name],
+    )?;
+    let columns: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    Ok((!columns.is_empty()).then_some(columns))
+}
+
 /// Differences between the columns of a table on two servers, by column name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ColumnDiff {

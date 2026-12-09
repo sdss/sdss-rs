@@ -1,0 +1,11 @@
+# Columns used to skip rows that already exist on pipelines, for tables whose primary
+# key can't be used (e.g. they have none). One table per line:
+#
+#     [schema.]table:column[,column...]
+#
+# Overrides the default: the primary key on pipelines, else on operations, else, for
+# catalog_to_<name> tables, catalogid and the primary key of <name>. The columns should
+# be unique and not null, and preferably indexed on pipelines. Embedded at compile
+# time: rebuild after editing.
+
+catalogdb.gaia_dr3_xp_params:source_id

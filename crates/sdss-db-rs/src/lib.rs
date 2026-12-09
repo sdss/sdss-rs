@@ -2,7 +2,7 @@
 //!
 //! - [`Server`]: parses libpq-style connection URIs, reads passwords from `~/.pgpass`
 //!   ([`pgpass`]) and connects, with TLS when the server offers it.
-//! - [`catalog`]: table definitions (columns) and comparisons between servers.
+//! - [`catalog`]: table definitions (columns, primary keys) and comparisons between servers.
 //! - [`count`]: exact and estimated table row counts.
 //! - [`replication`]: queries for logical replication (subscriptions, publications,
 //!   replication slots and their WAL status).

@@ -1,0 +1,24 @@
+[package]
+name = "sdss-db-subset"
+version = "0.1.0-alpha.0"
+description = "Copy the subset of large SDSS-VI catalogue tables used by targetdb from operations to pipelines."
+readme = "README.md"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sdss-db-subset"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+log = { workspace = true }
+sdss-db-rs = { workspace = true }
+simplelog = { workspace = true }
+
+[lints]
+workspace = true
