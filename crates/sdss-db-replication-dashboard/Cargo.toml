@@ -1,0 +1,28 @@
+[package]
+name = "sdss-db-replication-dashboard"
+version = "0.1.0-alpha.0"
+description = "Dashboard to monitor the status of SDSS-VI database replication."
+readme = "README.md"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sdss-db-replication-dashboard"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+jiff = { workspace = true }
+log = { workspace = true }
+minijinja = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sdss-db-rs = { workspace = true, features = ["clap"] }
+simplelog = { workspace = true }
+
+[lints]
+workspace = true

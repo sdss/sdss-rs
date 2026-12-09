@@ -1,0 +1,28 @@
+[package]
+name = "sdss-db-rs"
+version = "0.1.0-alpha.0"
+description = "General PostgreSQL tools for the SDSS databases."
+readme = "README.md"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sdss_db"
+
+[features]
+# Derive clap::ValueEnum for enums that are useful as CLI options (e.g. CountMode).
+clap = ["dep:clap"]
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true, optional = true }
+log = { workspace = true }
+native-tls = { workspace = true }
+postgres = { workspace = true }
+postgres-native-tls = { workspace = true }
+
+[lints]
+workspace = true

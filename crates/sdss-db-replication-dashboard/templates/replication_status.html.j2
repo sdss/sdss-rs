@@ -1,0 +1,230 @@
+{#
+  Rendered with minijinja (autoescape on, from the .html.j2 extension). Context:
+    checked_at  str
+    checked_at_iso       str   # RFC 3339, for the stale-page check
+    stale_after_minutes  int
+    version     str
+    totals      {tables, synced, in_progress, error}
+    flows       list of {
+                  title: str,                       # "Operations → Pipelines"
+                  source: str, target: str,         # "operations", "pipelines"
+                  source_server, target_server: str | none   # "host/dbname"
+                  subscriptions: [ {name, enabled, connected, lag, publications,
+                                    apply_errors, sync_errors,      # totals | none
+                                    new_apply_errors, new_sync_errors,     # since last run
+                                    slot_problem, slot_level} ],    # e.g. "slot lost", "error"
+                  schemas: [ {name, summary, tables: [ {name, source_rows, target_rows,
+                              difference, status, status_label, note} ]} ],
+                  errors: [str], warnings: [str],
+                }
+  A flow with no tables, errors or warnings renders as "Not populated yet".
+#}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Replication status</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #1D1E21; --surface: #232427; --raised: #2b2d31;
+      --border: #43464d; --row-border: #36383e; --strong-border: #5a5e67;
+      --text: #e4e5e8; --bright: #f5f6f7; --secondary: #b9bcc3; --muted: #a6a9b0;
+      --accent: #8cc4ff; --ok: #7fe0a7; --ok-bg: #1d3b2b;
+      --run: #ffcf70; --run-bg: #453714; --err: #ff6b5e; --err-card: #a4322c;
+      --mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+    }
+    body { background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5;
+           font-family: 'IBM Plex Sans', -apple-system, 'Segoe UI', sans-serif; }
+    main { max-width: 1100px; margin: 0 auto; padding: 32px 24px;
+           display: flex; flex-direction: column; gap: 28px; }
+    .eyebrow { font-size: 11px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+    h1 { font-size: 26px; font-weight: 600; color: var(--bright); margin: 4px 0 8px; }
+    .meta { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: var(--secondary); }
+
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .stat { background: var(--raised); border-radius: 8px; padding: 14px 16px; }
+    .stat-label { font-size: 11px; color: var(--secondary); letter-spacing: .04em;
+                  text-transform: uppercase; margin-bottom: 4px; }
+    .stat-value { font-size: 22px; font-weight: 600; color: var(--bright); }
+    .stat.synced .stat-value { color: var(--ok); }
+    .stat.in-progress .stat-value { color: var(--run); }
+    .stat.has-error { background: var(--err-card); }
+    .stat.has-error .stat-label, .stat.has-error .stat-value { color: #fff; }
+
+    .flow { display: flex; flex-direction: column; gap: 18px; }
+    .flow-head, .schema-head { display: flex; justify-content: space-between; align-items: baseline;
+                               flex-wrap: wrap; gap: 8px; }
+    .flow-head { border-bottom: 2px solid var(--strong-border); padding-bottom: 8px; }
+    h2 { font-size: 18px; font-weight: 600; }
+    .servers { font: 12px var(--mono); color: var(--muted); }
+    .subscriptions { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+    .subscription { font-size: 12px; color: var(--secondary); }
+    .disconnected { color: var(--err); font-weight: 600; }
+    .error-totals { color: var(--muted); }
+    .flow-empty { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+                  gap: 8px; border: 1px dashed var(--strong-border); border-radius: 12px; padding: 18px 20px; }
+    .flow-empty h2 { font-size: 16px; }
+    .flow-empty span { font-size: 13px; color: var(--muted); }
+    .alert { border: 1px solid var(--err); border-left-width: 4px; border-radius: 8px;
+             background: var(--surface); padding: 10px 14px; font-size: 13px;
+             overflow-wrap: anywhere; }
+    .alert strong { color: var(--err); }
+    .alert-warning { border-color: var(--run); }
+    .alert-warning strong { color: var(--run); }
+    .slot-error { color: var(--err); font-weight: 600; }
+    .slot-warning { color: var(--run); font-weight: 600; }
+
+    .schema { display: flex; flex-direction: column; gap: 8px; }
+    h3 { font: 600 14px var(--mono); color: var(--accent); }
+    .schema-summary { font-size: 12px; color: var(--muted); }
+    .table-wrap { border: 1px solid var(--border); border-radius: 12px; overflow-x: auto; }
+    table { width: 100%; min-width: 720px; border-collapse: collapse; table-layout: fixed;
+            background: var(--surface); font-size: 13px; font-variant-numeric: tabular-nums; }
+    th { background: var(--raised); padding: 10px 14px; text-align: left; font-size: 11px;
+         font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
+         color: var(--secondary); border-bottom: 1px solid var(--border); }
+    th:first-child { width: 34%; }
+    td { padding: 11px 14px; border-bottom: 1px solid var(--row-border); overflow-wrap: anywhere; }
+    tr:last-child td { border-bottom: none; }
+    .num { text-align: right; }
+    td.num { font-family: var(--mono); }
+    .table-name { font-family: var(--mono); font-weight: 500; color: var(--bright); }
+    .note { font-size: 11px; color: var(--muted); }
+    .badge { display: inline-block; padding: 2px 10px; border-radius: 999px;
+             font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .badge-synced { background: var(--ok-bg); color: var(--ok); }
+    .badge-in_progress { background: var(--run-bg); color: var(--run); }
+    .badge-error { background: var(--err); color: var(--bg); }
+    footer { font-size: 11px; color: var(--muted); }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">SDSS databases</div>
+    <h1>Replication status</h1>
+    <div class="meta">
+      <span>Last checked: {{ checked_at }}</span>
+    </div>
+  </header>
+
+  <div id="stale" class="alert alert-warning" hidden></div>
+
+  <div class="stats">
+    <div class="stat"><div class="stat-label">Tables</div><div class="stat-value">{{ totals.tables }}</div></div>
+    <div class="stat synced"><div class="stat-label">Synced</div><div class="stat-value">{{ totals.synced }}</div></div>
+    <div class="stat in-progress"><div class="stat-label">In progress</div><div class="stat-value">{{ totals.in_progress }}</div></div>
+    <div class="stat {{ 'has-error' if totals.error else '' }}"><div class="stat-label">Error</div><div class="stat-value">{{ totals.error }}</div></div>
+  </div>
+
+  {% for flow in flows %}
+    {% if flow.schemas or flow.errors or flow.warnings %}
+    <section class="flow">
+      <div class="flow-head">
+        <div>
+          <h2>{{ flow.title }}</h2>
+          {% if flow.source_server %}
+          <div class="servers">{{ flow.source_server }} → {{ flow.target_server }}</div>
+          {% endif %}
+        </div>
+        {% if flow.subscriptions %}
+        <div class="subscriptions">
+          {% for sub in flow.subscriptions %}
+          <span class="subscription">
+            Subscription {{ sub.name }} ·
+            {% if not sub.enabled %}<span class="disconnected">disabled</span>
+            {% elif sub.connected %}connected
+            {% else %}<span class="disconnected">disconnected</span>{% endif %}
+            {% if sub.slot_problem %} · <span class="slot-{{ sub.slot_level }}">{{ sub.slot_problem }}</span>{% endif %}
+            · lag {{ sub.lag }}
+            {% if sub.new_apply_errors %} · <span class="disconnected">{{ sub.new_apply_errors }} new apply error{{ "s" if sub.new_apply_errors != 1 }}</span>{% endif %}
+            {% if sub.new_sync_errors %} · <span class="disconnected">{{ sub.new_sync_errors }} new sync error{{ "s" if sub.new_sync_errors != 1 }}</span>{% endif %}
+            {% if sub.apply_errors or sub.sync_errors %}
+            <span class="error-totals" title="Cumulative since the subscription statistics were last reset (pg_stat_subscription_stats)">· errors since stats reset: {{ sub.apply_errors or 0 }} apply, {{ sub.sync_errors or 0 }} sync</span>
+            {% endif %}
+          </span>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+
+      {% for error in flow.errors %}
+      <div class="alert"><strong>Error:</strong> {{ error }}</div>
+      {% endfor %}
+      {% for warning in flow.warnings %}
+      <div class="alert alert-warning"><strong>Warning:</strong> {{ warning }}</div>
+      {% endfor %}
+
+      {% for schema in flow.schemas %}
+      <div class="schema">
+        <div class="schema-head">
+          <h3>{{ schema.name }}</h3>
+          <span class="schema-summary">{{ schema.summary }}</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Table</th>
+                <th scope="col" class="num">Rows on {{ flow.source }}</th>
+                <th scope="col" class="num">Rows on {{ flow.target }}</th>
+                <th scope="col" class="num">Difference</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for t in schema.tables %}
+              <tr>
+                <td>
+                  <div class="table-name">{{ t.name }}</div>
+                  {% if t.note %}<div class="note">{{ t.note }}</div>{% endif %}
+                </td>
+                <td class="num">{{ t.source_rows }}</td>
+                <td class="num">{{ t.target_rows }}</td>
+                <td class="num">{{ t.difference }}</td>
+                <td><span class="badge badge-{{ t.status }}">{{ t.status_label }}</span></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {% endfor %}
+    </section>
+    {% else %}
+    <section class="flow-empty">
+      <h2>{{ flow.title }}</h2>
+      <span>Not populated yet</span>
+    </section>
+    {% endif %}
+  {% endfor %}
+
+  <footer>Generated by sdss-db-replication-dashboard {{ version }}</footer>
+</main>
+<script>
+  // Warn when the page has not been regenerated recently (e.g. the cron job stopped).
+  (() => {
+    const checkedAt = Date.parse("{{ checked_at_iso }}");
+    const staleAfterMinutes = {{ stale_after_minutes }};
+    const banner = document.getElementById("stale");
+    const describe = (minutes) =>
+      minutes < 120 ? `${minutes} minutes`
+      : minutes < 2880 ? `${Math.round(minutes / 60)} hours`
+      : `${Math.round(minutes / 1440)} days`;
+    const check = () => {
+      const minutes = Math.floor((Date.now() - checkedAt) / 60000);
+      if (Number.isNaN(minutes) || minutes <= staleAfterMinutes) return;
+      banner.innerHTML = "<strong>Stale:</strong> ";
+      banner.append(`This page was last updated ${describe(minutes)} ago. ` +
+                    "The job that updates it may have stopped; the status shown may be out of date.");
+      banner.hidden = false;
+    };
+    check();
+    setInterval(check, 60000);
+  })();
+</script>
+</body>
+</html>
