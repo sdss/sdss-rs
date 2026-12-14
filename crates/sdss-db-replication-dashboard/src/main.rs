@@ -14,7 +14,7 @@ use simplelog::{ColorChoice, ConfigBuilder, LevelFilter, TermLogger, TerminalMod
 use crate::cli::Cli;
 use crate::report::Report;
 use crate::state::State;
-use crate::status::{FlowReport, Options, collect_flow};
+use crate::status::{Options, collect_flow};
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -72,8 +72,20 @@ fn main() -> anyhow::Result<()> {
             &options,
             &mut state,
         ),
-        FlowReport::placeholder("operations.sdss.org → APO"),
-        FlowReport::placeholder("APO → operations.sdss.org"),
+        collect_flow(
+            "operations.sdss.org → APO",
+            &operations,
+            &apo,
+            &options,
+            &mut state,
+        ),
+        collect_flow(
+            "APO → operations.sdss.org",
+            &apo,
+            &operations,
+            &options,
+            &mut state,
+        ),
     ];
 
     let path = Report::new(flows)
