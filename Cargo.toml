@@ -43,6 +43,8 @@ all = { level = "warn", priority = -1 }
 
 [profile.release]
 strip = true
+lto = "thin"
+codegen-units = 16
 
 [profile.dev]
 debug = "line-tables-only"
