@@ -2,7 +2,7 @@
 
 Generates a static HTML page with the status of the logical replication between the SDSS-VI databases.
 
-The page has one section per replication flow. Only **Operations → Pipelines** is queried for now; **Operations → APO** and **APO → Operations** are shown as "Not populated yet".
+The page has one section per replication flow. The flows are **Operations → Pipelines**, **Operations → APO** and **APO → Operations**. The APO flows are only queried if the URI of the APO server is given (see below); otherwise they are shown as "Not populated yet".
 
 ## Installation
 
@@ -24,7 +24,7 @@ This writes `index.html` to the output directory. The file is replaced atomicall
 |---|---|---|
 | `--operations-uri` | `REPLICATION_DASHBOARD_OPERATIONS_URI` | `postgresql://sdss_user@operations.sdss.org:5432/sdss6db` |
 | `--pipelines-uri` | `REPLICATION_DASHBOARD_PIPELINES_URI` | `postgresql://sdss_user@pipelines.sdss.org:5432/sdss6db` |
-| `--apo-uri` (not queried yet) | `REPLICATION_DASHBOARD_APO_URI` | `postgresql://sdss_user@sdss5-db.apo.nmsu.edu:5432/sdss6db` |
+| `--apo-uri` | `REPLICATION_DASHBOARD_APO_URI` | none (APO flows are not queried) |
 | `-o`, `--output-dir` | `REPLICATION_DASHBOARD_OUTPUT_DIR` | `.` |
 | `--subscription` | `REPLICATION_DASHBOARD_SUBSCRIPTIONS` (comma-separated) | all subscriptions on the target |
 | `--row-counts exact\|estimate` | `REPLICATION_DASHBOARD_ROW_COUNTS` | `exact` |

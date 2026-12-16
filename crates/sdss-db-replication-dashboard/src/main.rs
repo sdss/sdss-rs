@@ -14,7 +14,7 @@ use simplelog::{ColorChoice, ConfigBuilder, LevelFilter, TermLogger, TerminalMod
 use crate::cli::Cli;
 use crate::report::Report;
 use crate::state::State;
-use crate::status::{Options, collect_flow};
+use crate::status::{FlowReport, Options, collect_flow};
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -42,8 +42,16 @@ fn main() -> anyhow::Result<()> {
     let connect_timeout = Duration::from_secs(cli.connect_timeout);
     let operations = Server::new("operations", &cli.operations_uri, connect_timeout)?;
     let pipelines = Server::new("pipelines", &cli.pipelines_uri, connect_timeout)?;
-    let apo = Server::new("APO", &cli.apo_uri, connect_timeout)?;
-    log::debug!("Servers: {operations}, {pipelines}, {apo}");
+    let apo = cli
+        .apo_uri
+        .as_deref()
+        .map(|uri| Server::new("APO", uri, connect_timeout))
+        .transpose()?;
+    log::debug!("Servers: {operations}, {pipelines}");
+    match &apo {
+        Some(apo) => log::debug!("APO server: {apo}"),
+        None => log::warn!("No APO URI set; the APO flows won't be queried."),
+    }
 
     let options = Options {
         subscriptions: cli.subscriptions.clone(),
@@ -62,31 +70,30 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    // The APO flows are not monitored yet. To populate them, replace the placeholders
-    // with collect_flow(title, &source, &target, &options, &mut state).
-    let flows = vec![
-        collect_flow(
+    // Flows with a server that isn't configured are shown as placeholders.
+    let flows = [
+        (
             "operations.sdss.org → pipelines.sdss.org",
-            &operations,
-            &pipelines,
-            &options,
-            &mut state,
+            Some(&operations),
+            Some(&pipelines),
         ),
-        collect_flow(
+        (
             "operations.sdss.org → APO",
-            &operations,
-            &apo,
-            &options,
-            &mut state,
+            Some(&operations),
+            apo.as_ref(),
         ),
-        collect_flow(
+        (
             "APO → operations.sdss.org",
-            &apo,
-            &operations,
-            &options,
-            &mut state,
+            apo.as_ref(),
+            Some(&operations),
         ),
-    ];
+    ]
+    .into_iter()
+    .map(|(title, source, target)| match (source, target) {
+        (Some(source), Some(target)) => collect_flow(title, source, target, &options, &mut state),
+        _ => FlowReport::placeholder(title),
+    })
+    .collect();
 
     let path = Report::new(flows)
         .stale_after(cli.stale_after)

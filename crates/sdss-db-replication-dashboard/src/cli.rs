@@ -11,9 +11,6 @@ pub const DEFAULT_OPERATIONS_URI: &str = "postgresql://sdss_user@operations.sdss
 /// Default connection URI for the pipelines server.
 pub const DEFAULT_PIPELINES_URI: &str = "postgresql://sdss_user@pipelines.sdss.org:5432/sdss6db";
 
-/// Default connection URI for the APO database server.
-pub const DEFAULT_APO_URI: &str = "postgresql://sdss_user@sdss5-db.apo.nmsu.edu:5432/sdss6db";
-
 /// Queries the SDSS-VI databases and writes a static HTML page with the status of the
 /// logical replication between them.
 ///
@@ -43,16 +40,15 @@ pub struct Cli {
     )]
     pub pipelines_uri: String,
 
-    /// Connection URI for the APO server. Not queried yet: the APO flows are shown as
-    /// "Not populated yet".
+    /// Connection URI for the APO server. There is no default: if not set, the APO
+    /// flows are not queried and are shown as "Not populated yet".
     #[arg(
         long,
         env = "REPLICATION_DASHBOARD_APO_URI",
-        default_value = DEFAULT_APO_URI,
         value_name = "URI",
         hide_env_values = true
     )]
-    pub apo_uri: String,
+    pub apo_uri: Option<String>,
 
     /// Directory where `index.html` is written. Created if it does not exist.
     #[arg(
