@@ -13,9 +13,18 @@ General PostgreSQL tools for the SDSS databases, shared by the tools in this wor
 
 ## Usage
 
+From another crate in this workspace:
+
 ```toml
 [dependencies]
 sdss-db-rs = { workspace = true }
+```
+
+From another project:
+
+```toml
+[dependencies]
+sdss-db-rs = { git = "https://github.com/sdss/sdss-rs" }
 ```
 
 ```rust
