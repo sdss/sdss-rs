@@ -15,7 +15,7 @@ Coordinates are `(ra, dec)` tuples. All angles, including radii and distances, a
 
 ```toml
 [dependencies]
-sdss-knn = { workspace = true }
+sdss-knn = { git = "https://github.com/sdss/sdss-rs" }
 ```
 
 ```rust
