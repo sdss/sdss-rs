@@ -1241,7 +1241,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sdss-knn"
+name = "sdss-knn-rs"
 version = "0.1.0-alpha.0"
 dependencies = [
  "anyhow",

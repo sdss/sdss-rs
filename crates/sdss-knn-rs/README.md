@@ -1,4 +1,4 @@
-# sdss-knn
+# sdss-knn-rs
 
 Nearest-neighbour and radius matching of sky coordinates, using a k-d tree ([`kdtree`](https://docs.rs/kdtree)). Lookups are parallelised with [`rayon`](https://docs.rs/rayon). The code was originally part of [`xmatch-rs`](https://github.com/sdss/xmatch-rs), but here the tree is built on 3D unit vectors instead of (RA, Dec), so that no neighbours are missed across RA=0/360 or near the poles. The distances returned are Haversine distances.
 
@@ -15,7 +15,7 @@ Coordinates are `(ra, dec)` tuples. All angles, including radii and distances, a
 
 ```toml
 [dependencies]
-sdss-knn = { git = "https://github.com/sdss/sdss-rs" }
+sdss-knn-rs = { git = "https://github.com/sdss/sdss-rs" }
 ```
 
 ```rust
