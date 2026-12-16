@@ -23,13 +23,12 @@ jobs:
     env:
       # Overrides `target-cpu=native` from .cargo/config.toml.
       RUSTFLAGS: ""
-      RUSTDOCFLAGS: -D warnings -Zunstable-options --enable-index-page
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # `--enable-index-page`, which generates the root page listing all the crates,
-      # is only available in the nightly rustdoc.
+      # `--index-page`, which renders docs/index.md as the root page, is only
+      # available in the nightly rustdoc.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@nightly
 
@@ -39,7 +38,10 @@ jobs:
       - name: Build documentation
         run: |
           rm -rf target/doc
+          export RUSTDOCFLAGS="-D warnings -Zunstable-options \
+            --index-page $PWD/docs/index.md --markdown-css index.css --markdown-no-toc"
           cargo +nightly doc --workspace --locked --no-deps --all-features
+          cp docs/index.css target/doc/
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5

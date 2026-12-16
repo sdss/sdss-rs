@@ -45,7 +45,8 @@ cargo build --profile optimised -p <crate>  # small, LTO-optimised binary
    `Cargo.toml` and reference them with `foo = { workspace = true }`.
 4. If other crates should depend on it, add it to `[workspace.dependencies]` with a
    `path = "crates/my-tool"` entry.
-5. Add a `README.md` and list the crate in the table above.
+5. Add a `README.md` and list the crate in the table above and in `docs/index.md`, the
+   front page of the documentation site.
 
 ## Development
 
