@@ -1203,22 +1203,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
-name = "sdss-db-replication-dashboard"
-version = "0.1.0-alpha.0"
-dependencies = [
- "anyhow",
- "clap",
- "jiff",
- "log",
- "minijinja",
- "sdss-db-rs",
- "serde",
- "serde_json",
- "simplelog",
-]
-
-[[package]]
-name = "sdss-db-rs"
+name = "sdss-db"
 version = "0.1.0-alpha.0"
 dependencies = [
  "anyhow",
@@ -1230,18 +1215,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdss-db-replication-dashboard"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "log",
+ "minijinja",
+ "sdss-db",
+ "serde",
+ "serde_json",
+ "simplelog",
+]
+
+[[package]]
 name = "sdss-db-subset"
 version = "0.1.0-alpha.0"
 dependencies = [
  "anyhow",
  "clap",
  "log",
- "sdss-db-rs",
+ "sdss-db",
  "simplelog",
 ]
 
 [[package]]
-name = "sdss-knn-rs"
+name = "sdss-knn"
 version = "0.1.0-alpha.0"
 dependencies = [
  "anyhow",

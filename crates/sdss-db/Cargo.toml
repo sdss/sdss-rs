@@ -1,5 +1,5 @@
 [package]
-name = "sdss-db-rs"
+name = "sdss-db"
 version = "0.1.0-alpha.0"
 description = "General PostgreSQL tools for the SDSS databases."
 readme = "README.md"

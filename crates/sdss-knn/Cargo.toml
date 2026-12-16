@@ -1,5 +1,5 @@
 [package]
-name = "sdss-knn-rs"
+name = "sdss-knn"
 version = "0.1.0-alpha.0"
 description = "Nearest-neighbour and radius matching of sky coordinates."
 readme = "README.md"

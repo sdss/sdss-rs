@@ -1,4 +1,4 @@
-# sdss-db-rs
+# sdss-db
 
 General PostgreSQL tools for the SDSS databases, shared by the tools in this workspace. Built on the synchronous [`postgres`](https://docs.rs/postgres) crate, which it re-exports.
 
@@ -17,14 +17,14 @@ From another crate in this workspace:
 
 ```toml
 [dependencies]
-sdss-db-rs = { workspace = true }
+sdss-db = { workspace = true }
 ```
 
 From another project:
 
 ```toml
 [dependencies]
-sdss-db-rs = { git = "https://github.com/sdss/sdss-rs" }
+sdss-db = { git = "https://github.com/sdss/sdss-rs" }
 ```
 
 ```rust

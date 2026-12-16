@@ -89,4 +89,4 @@ cargo test -p sdss-db-replication-dashboard
 
 The page template is [`templates/replication_status.html.j2`](templates/replication_status.html.j2), rendered with [minijinja](https://docs.rs/minijinja) and embedded in the binary at compile time.
 
-The database code (connections, `.pgpass`, row counts and replication queries) lives in the [`sdss-db-rs`](../sdss-db-rs/) library crate.
+The database code (connections, `.pgpass`, row counts and replication queries) lives in the [`sdss-db`](../sdss-db/) library crate.

@@ -21,7 +21,7 @@ log = { workspace = true }
 minijinja = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sdss-db-rs = { workspace = true, features = ["clap"] }
+sdss-db = { workspace = true, features = ["clap"] }
 simplelog = { workspace = true }
 
 [lints]

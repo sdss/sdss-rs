@@ -17,7 +17,7 @@ path = "src/main.rs"
 anyhow = { workspace = true }
 clap = { workspace = true }
 log = { workspace = true }
-sdss-db-rs = { workspace = true }
+sdss-db = { workspace = true }
 simplelog = { workspace = true }
 
 [lints]

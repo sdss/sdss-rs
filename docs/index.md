@@ -6,10 +6,9 @@ used independently.
 
 ## Libraries
 
-- [`sdss-db-rs`](sdss_db/index.html) (imported as `sdss_db`): general PostgreSQL tools for the SDSS
-  databases, including connections, row counts and logical replication queries. Used by the
-  command-line tools below.
-- [`sdss-knn-rs`](sdss_knn/index.html): nearest-neighbour and radius matching of sky coordinates,
+- [`sdss-db`](sdss_db/index.html): general PostgreSQL tools for the SDSS databases, including
+  connections, row counts and logical replication queries. Used by the command-line tools below.
+- [`sdss-knn`](sdss_knn/index.html): nearest-neighbour and radius matching of sky coordinates,
   complete over the whole sky and parallelised.
 
 ## Command-line tools
