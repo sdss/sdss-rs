@@ -1,0 +1,22 @@
+[package]
+name = "sdss-knn"
+version = "0.1.0-alpha.0"
+description = "Nearest-neighbour and radius matching of sky coordinates."
+readme = "README.md"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sdss_knn"
+
+[dependencies]
+anyhow = { workspace = true }
+cdshealpix = { workspace = true }
+kdtree = { workspace = true }
+rayon = { workspace = true }
+
+[lints]
+workspace = true

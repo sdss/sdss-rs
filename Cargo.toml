@@ -16,13 +16,16 @@ repository = "https://github.com/sdss/sdss-rs"
 # with `foo = { workspace = true }` and may add extra features locally.
 [workspace.dependencies]
 anyhow = "1"
+cdshealpix = "0.9.1"
 clap = { version = "4", features = ["derive", "wrap_help", "env"] }
 jiff = "1"
+kdtree = "0.8"
 log = "0.4"
 minijinja = { version = "3", features = ["serde"] }
 native-tls = "0.2"
 postgres = "0.19"
 postgres-native-tls = "0.5"
+rayon = "1.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 simplelog = "0.12"
@@ -30,6 +33,7 @@ simplelog = "0.12"
 # Internal crates. Add new workspace crates here so they can depend on each other with
 # `sdss-foo = { workspace = true }`.
 sdss-db-rs = { version = "0.1.0-alpha.0", path = "crates/sdss-db-rs" }
+sdss-knn = { version = "0.1.0-alpha.0", path = "crates/sdss-knn" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
