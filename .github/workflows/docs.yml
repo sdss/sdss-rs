@@ -1,0 +1,62 @@
+name: Docs
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+# Let a deployment in progress finish, but skip superseded queued ones.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build documentation
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # Overrides `target-cpu=native` from .cargo/config.toml.
+      RUSTFLAGS: ""
+      RUSTDOCFLAGS: -D warnings -Zunstable-options --enable-index-page
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # `--enable-index-page`, which generates the root page listing all the crates,
+      # is only available in the nightly rustdoc.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build documentation
+        run: |
+          rm -rf target/doc
+          cargo +nightly doc --workspace --locked --no-deps --all-features
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/doc
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v5

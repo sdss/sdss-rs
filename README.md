@@ -12,6 +12,7 @@ A collection of Rust-based tools for SDSS-VI, organised as a single Cargo worksp
 | [`sdss-knn`](crates/sdss-knn/)                                           | library | Nearest-neighbour and radius matching of sky coordinates. |
 
 Each crate has its own `README.md` with specific instructions.
+The API documentation is published at <https://sdss.github.io/sdss-rs/> on every push to `main`.
 
 ## Layout
 
@@ -52,6 +53,7 @@ cargo build --profile optimised -p <crate>  # small, LTO-optimised binary
 cargo +nightly fmt --all          # rustfmt.toml uses nightly-only options
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
+cargo doc --workspace --no-deps --all-features --open
 ```
 
 ## License
