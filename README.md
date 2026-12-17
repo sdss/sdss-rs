@@ -15,7 +15,7 @@ Each crate has its own `README.md` with specific instructions. The API documenta
 
 ## Installing the command-line tools
 
-The binaries can be installed directly from GitHub with `cargo install`, without cloning the repository. Because the repository is a workspace with several crates, the name of the crate to install must be given:
+The binaries can be installed directly from GitHub with `cargo install`, without cloning the repository. Because the repository is a workspace with several crates, the name of the crate to install must be given (in this example, `sdss-db-subset`):
 
 ```console
 cargo install --git https://github.com/sdss/sdss-rs sdss-db-subset
@@ -25,13 +25,14 @@ Some useful options:
 
 - `--root <dir>` installs the binary in `<dir>/bin` instead of the default `~/.cargo/bin` (or `$CARGO_HOME/bin`). For example, `--root ~/.local` installs it in `~/.local/bin`, and `--root /usr/local` installs it system-wide. The default can also be changed with the `CARGO_INSTALL_ROOT` environment variable. Make sure that `<dir>/bin` is in your `PATH`.
 - `--tag <tag>`, `--branch <branch>` or `--rev <sha>` install a specific version instead of the latest commit on `main`.
+- `--profile <name>` selects the profile used to build the binary. The default is `release` (thin LTO, stripped). `--profile optimised` uses full LTO and a single codegen unit and optimises for size (`opt-level = "s"`, `panic = "abort"`). It produces the most optimised and smallest binary, but is noticeably slower to compile. The profiles are defined in the workspace `Cargo.toml`.
 - `--locked` uses the versions of the dependencies in the workspace's `Cargo.lock`.
 - `--force` reinstalls the binary even if the same version is already installed, for example to update to the latest commit on `main`.
 
-For example, to install a specific tag in `/opt/sdss/bin`:
+For example, to install a specific tag, built with the `optimised` profile, in `/opt/sdss/bin`:
 
 ```console
-cargo install --locked --git https://github.com/sdss/sdss-rs --tag <tag> --root /opt/sdss sdss-db-subset
+cargo install --locked --git https://github.com/sdss/sdss-rs --tag <tag> --profile optimised --root /opt/sdss sdss-db-subset
 ```
 
 To uninstall a binary, run `cargo uninstall <crate>` (with the same `--root`, if one was used).
