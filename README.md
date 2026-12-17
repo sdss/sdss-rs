@@ -11,8 +11,30 @@ A collection of Rust-based tools for SDSS-VI, organised as a single Cargo worksp
 | [`sdss-db-subset`](crates/sdss-db-subset/)                               | binary  | Copy the targetdb subset of catalogue tables to pipelines. |
 | [`sdss-knn`](crates/sdss-knn/)                                           | library | Nearest-neighbour and radius matching of sky coordinates. |
 
-Each crate has its own `README.md` with specific instructions.
-The API documentation is published at <https://sdss.github.io/sdss-rs/> on every push to `main`.
+Each crate has its own `README.md` with specific instructions. The API documentation is published at <https://sdss.github.io/sdss-rs/> on every push to `main`.
+
+## Installing the command-line tools
+
+The binaries can be installed directly from GitHub with `cargo install`, without cloning the repository. Because the repository is a workspace with several crates, the name of the crate to install must be given:
+
+```console
+cargo install --git https://github.com/sdss/sdss-rs sdss-db-subset
+```
+
+Some useful options:
+
+- `--root <dir>` installs the binary in `<dir>/bin` instead of the default `~/.cargo/bin` (or `$CARGO_HOME/bin`). For example, `--root ~/.local` installs it in `~/.local/bin`, and `--root /usr/local` installs it system-wide. The default can also be changed with the `CARGO_INSTALL_ROOT` environment variable. Make sure that `<dir>/bin` is in your `PATH`.
+- `--tag <tag>`, `--branch <branch>` or `--rev <sha>` install a specific version instead of the latest commit on `main`.
+- `--locked` uses the versions of the dependencies in the workspace's `Cargo.lock`.
+- `--force` reinstalls the binary even if the same version is already installed, for example to update to the latest commit on `main`.
+
+For example, to install a specific tag in `/opt/sdss/bin`:
+
+```console
+cargo install --locked --git https://github.com/sdss/sdss-rs --tag <tag> --root /opt/sdss sdss-db-subset
+```
+
+To uninstall a binary, run `cargo uninstall <crate>` (with the same `--root`, if one was used).
 
 ## Layout
 
@@ -37,16 +59,11 @@ cargo build --profile optimised -p <crate>  # small, LTO-optimised binary
 
 ## Adding a new crate
 
-1. Create it under `crates/`, e.g. `cargo new --bin crates/my-tool` (or `--lib`).
-   It is picked up automatically by the `crates/*` glob in the workspace manifest.
-2. In its `Cargo.toml`, inherit the shared metadata (`edition.workspace = true`,
-   `license.workspace = true`, …) and add `[lints] workspace = true`.
-3. Declare third-party dependencies in `[workspace.dependencies]` of the root
-   `Cargo.toml` and reference them with `foo = { workspace = true }`.
-4. If other crates should depend on it, add it to `[workspace.dependencies]` with a
-   `path = "crates/my-tool"` entry.
-5. Add a `README.md` and list the crate in the table above and in `docs/index.md`, the
-   front page of the documentation site.
+1. Create it under `crates/`, e.g. `cargo new --bin crates/my-tool` (or `--lib`). It is picked up automatically by the `crates/*` glob in the workspace manifest.
+2. In its `Cargo.toml`, inherit the shared metadata (`edition.workspace = true`, `license.workspace = true`, …) and add `[lints] workspace = true`.
+3. Declare third-party dependencies in `[workspace.dependencies]` of the root `Cargo.toml` and reference them with `foo = { workspace = true }`.
+4. If other crates should depend on it, add it to `[workspace.dependencies]` with a `path = "crates/my-tool"` entry.
+5. Add a `README.md` and list the crate in the table above and in `docs/index.md`, the front page of the documentation site.
 
 ## Development
 

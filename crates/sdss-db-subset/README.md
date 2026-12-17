@@ -20,11 +20,11 @@ The table must already exist on pipelines, with the same columns as on operation
 
 ## Installation
 
-From the root of the `sdss-rs` workspace:
-
 ```console
-cargo install --path crates/sdss-db-subset
+cargo install --git https://github.com/sdss/sdss-rs sdss-db-subset
 ```
+
+This installs the `sdss-db-subset` binary in `~/.cargo/bin`. See the [main README](../../README.md#installing-the-command-line-tools) for how to install a specific version or to a different location.
 
 ## Usage
 

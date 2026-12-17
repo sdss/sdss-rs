@@ -6,11 +6,11 @@ The page has one section per replication flow. The flows are **Operations → Pi
 
 ## Installation
 
-From the root of the `sdss-rs` workspace:
-
 ```console
-cargo install --path crates/sdss-db-replication-dashboard
+cargo install --git https://github.com/sdss/sdss-rs sdss-db-replication-dashboard
 ```
+
+This installs the `sdss-db-replication-dashboard` binary in `~/.cargo/bin`. See the [main README](../../README.md#installing-the-command-line-tools) for how to install a specific version or to a different location.
 
 ## Usage
 
