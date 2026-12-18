@@ -33,6 +33,7 @@ sdss-db-subset --generate-config config.yaml -s ...  # write a configuration fro
 | `--work-mem` (for the insert on the destination) | `SDSS_DB_SUBSET_WORK_MEM` | server default |
 | `--source-workers` (parallel workers per query on the source; see [Performance](#performance)) | `SDSS_DB_SUBSET_SOURCE_WORKERS` | server default |
 | `--progress FILE` (record the chunks copied and skip them in later runs; see [Resuming](#resuming)) | `SDSS_DB_SUBSET_PROGRESS` | none |
+| `--skip TABLE` (tables of the configuration not to copy; repeat or separate with commas; see [Resuming](#resuming)) | | none |
 | `-n`, `--dry-run` | | off |
 | `--connect-timeout` (s) | `SDSS_DB_SUBSET_CONNECT_TIMEOUT` | `10` |
 | `--debug` (also logs the SQL, the catalogid range of each chunk and the time of each step; `-v` and `--verbose` are aliases) | | off |
@@ -106,6 +107,8 @@ The progress is logged as `[i/N] table` for the i-th of the N tables: one line p
 With `--progress FILE`, a line is appended to `FILE` (created if it doesn't exist) for each chunk committed on the destination, with the table, the catalogid range of the chunk, and the rows copied and inserted. Later runs with the same file skip the chunks listed in it without reading anything from the source, and the tables whose chunks are all listed. A run that was stopped or failed can then be resumed by running the same command again.
 
 A chunk is skipped only if its table and catalogid range are exactly the same as in the file. The ranges are recomputed in each run, so if `--chunk-size` or the target table change, they no longer match and all the chunks are copied again (safely, since existing rows are not inserted twice). The file doesn't record the configuration of the tables: after changing the subset of a table, remove its lines from the file (or use a new file). If a run stops between the commit of a chunk and the writing of its line, the chunk is copied again in the next run.
+
+To resume a run that didn't use `--progress`, list the tables already copied with `--skip` (e.g. `--skip catalogdb.catalog,catalogdb.catalog_to_allwise`). Skipped tables are still checked and can be joined with, so they don't need to be removed from the configuration (which would break the tables that join with them), but they are otherwise left untouched on the destination: they are not copied, vacuumed or indexed, and their autovacuum setting is not changed.
 
 ### Creating tables
 

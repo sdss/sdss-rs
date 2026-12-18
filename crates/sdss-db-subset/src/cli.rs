@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::Parser;
+use sdss_db::TableName;
 
 /// Copies from a source to a destination database the rows of large catalogue tables
 /// that are associated with a set of targets, skipping rows that already exist on the
@@ -120,6 +121,17 @@ pub struct Cli {
     #[arg(long, env = "SDSS_DB_SUBSET_PROGRESS", value_name = "FILE")]
     pub progress: Option<PathBuf>,
 
+    /// Tables of the configuration not to copy (`schema.table`; repeat the option or
+    /// separate them with commas). They are still checked and can be joined with, but
+    /// are otherwise left untouched on the destination. Useful to resume a run without
+    /// going over the tables already copied.
+    #[arg(
+        long,
+        value_name = "TABLE",
+        value_delimiter = ',',
+        value_parser = crate::config::parse_table_name
+    )]
+    pub skip: Vec<TableName>,
 
     /// Check the configuration and print the SQL that would be run for each table,
     /// without copying anything.

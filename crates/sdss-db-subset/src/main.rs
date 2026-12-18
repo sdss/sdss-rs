@@ -79,6 +79,7 @@ fn main() -> anyhow::Result<()> {
         bail!("CONFIG and --destination are required");
     };
     let config = Config::load(config_path)?;
+    check_skipped(&config, &cli.skip)?;
     log::info!(
         "Starting sdss-db-subset v{}",
         env!("CARGO_PKG_VERSION")
@@ -103,6 +104,7 @@ fn main() -> anyhow::Result<()> {
         },
     )?;
     log::info!("The configuration is valid.");
+    let plans = remove_skipped(plans, &cli.skip);
 
     let ranges = split_catalogids(&mut clients.source, &plans, cli.chunk_size)?;
     if cli.dry_run {
@@ -292,6 +294,44 @@ fn run(
 }
 
 /// Splits the catalogids of each target table into chunks.
+/// Fails if a table to skip is not in the configuration.
+fn check_skipped(config: &Config, skip: &[TableName]) -> anyhow::Result<()> {
+    let missing: Vec<String> = skip
+        .iter()
+        .filter(|table| !config.tables.iter().any(|t| &t.table == *table))
+        .map(ToString::to_string)
+        .collect();
+    if !missing.is_empty() {
+        bail!(
+            "--skip: not in the configuration: {}",
+            missing.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Removes the tables to skip from the plans, once checked, so that they are not
+/// touched on the destination. The plans of the tables that join with them keep their
+/// subsets.
+fn remove_skipped(plans: Vec<Plan>, skip: &[TableName]) -> Vec<Plan> {
+    if skip.is_empty() {
+        return plans;
+    }
+    let (skipped, plans): (Vec<Plan>, Vec<Plan>) = plans
+        .into_iter()
+        .partition(|plan| skip.contains(&plan.table));
+    log::info!(
+        "Skipping {} table(s): {}.",
+        skipped.len(),
+        skipped
+            .iter()
+            .map(|plan| plan.table.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    plans
+}
+
 fn split_catalogids(
     source: &mut Client,
     plans: &[Plan],
@@ -443,4 +483,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn skip_tables() {
+        let config = Config::parse(
+            "tables:\n\
+             - {table: catalogdb.catalog_to_allwise, mode: catalogid}\n\
+             - {table: catalogdb.allwise, mode: join, join: catalogdb.catalog_to_allwise}\n",
+        )
+        .unwrap();
+        let catalog_to = TableName::new("catalogdb", "catalog_to_allwise");
+        let allwise = TableName::new("catalogdb", "allwise");
+        assert!(check_skipped(&config, std::slice::from_ref(&catalog_to)).is_ok());
+        let err = check_skipped(&config, &[TableName::new("catalogdb", "gaia")]).unwrap_err();
+        assert!(err.to_string().contains("catalogdb.gaia"));
+
+        let subset = Subset::Catalogid {
+            target: TableName::new("targetdb", "target"),
+        };
+        let plan = |table: &TableName| Plan {
+            table: table.clone(),
+            subset: subset.clone(),
+            columns: vec![],
+            key: vec![],
+            format: plan::CopyFormat::Binary,
+            create: None,
+        };
+        let plans = remove_skipped(
+            vec![plan(&catalog_to), plan(&allwise)],
+            &[catalog_to],
+        );
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].table, allwise);
+    }
 }
