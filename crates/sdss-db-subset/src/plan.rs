@@ -1,35 +1,86 @@
-//! How each table is subset and copied: the SQL statements, built from the table
-//! definitions on both servers.
+//! How each table is subset and copied, the SQL statements, and the checks run against
+//! both databases before anything is copied.
 
-use anyhow::{Context, bail};
+use std::collections::BTreeMap;
+
+use anyhow::Context;
 use sdss_db::catalog::{Column, ColumnDiff, primary_key, table_columns};
 use sdss_db::postgres::Client;
 use sdss_db::{TableName, quote_ident};
 
 use crate::chunks::CatalogidRange;
-use crate::tables::TableSpec;
+use crate::config::{Config, Mode, TableConfig};
+use crate::create::TableDdl;
+use crate::relations::{Relation, relations};
 
-/// Name of the temporary table on pipelines that receives the subset.
+/// Name of the temporary table on the destination that receives the subset.
 const STAGING: &str = "sdss_db_subset_staging";
 
-/// How the rows to copy are selected on operations.
+/// How the rows to copy are selected on the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subset {
-    /// Rows whose `catalogid` is in the target table.
-    Catalogid,
-    /// Rows whose `column` is in the column with the same name of a row of
-    /// `catalog_to` whose `catalogid` is in the target table.
-    CatalogTo {
-        catalog_to: TableName,
-        /// Given in the spec or, by default, the primary key of the table.
-        column: String,
+    /// Rows whose `catalogid` is in `target`.
+    Catalogid { target: TableName },
+    /// Rows whose `left` column matches the `right` column of a row of `join` in the
+    /// subset `parent` (the subset of `join` itself).
+    Join {
+        join: TableName,
+        left: String,
+        right: String,
+        parent: Box<Subset>,
     },
+}
+
+impl Subset {
+    /// The table whose catalogids ultimately define the subset.
+    pub fn target(&self) -> &TableName {
+        match self {
+            Self::Catalogid { target } => target,
+            Self::Join { parent, .. } => parent.target(),
+        }
+    }
+
+    /// Condition selecting the rows of the table aliased `alias` for the catalogids in
+    /// `range`. `depth` numbers the aliases of the join tables.
+    ///
+    /// The range is applied both to the target table and to the `catalogid` column that
+    /// is matched with it, so that indexes on the latter can be used.
+    fn condition(&self, alias: &str, range: &CatalogidRange, depth: usize) -> String {
+        match self {
+            Self::Catalogid { target } => {
+                let mut catalogids = format!("SELECT t.catalogid FROM {} AS t", target.quoted());
+                if let Some(condition) = range.condition("t.catalogid") {
+                    catalogids.push_str(&format!(" WHERE {condition}"));
+                }
+                let mut condition = format!("{alias}.catalogid IN ({catalogids})");
+                if let Some(in_range) = range.condition(&format!("{alias}.catalogid")) {
+                    condition.push_str(&format!(" AND {in_range}"));
+                }
+                condition
+            }
+            Self::Join {
+                join,
+                left,
+                right,
+                parent,
+            } => {
+                let j = format!("j{depth}");
+                format!(
+                    "{alias}.{} IN (SELECT {j}.{} FROM {} AS {j} WHERE {})",
+                    quote_ident(left),
+                    quote_ident(right),
+                    join.quoted(),
+                    parent.condition(&j, range, depth + 1)
+                )
+            }
+        }
+    }
 }
 
 /// `COPY` format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyFormat {
-    /// Faster, but requires the same column types on both servers.
+    /// Faster; possible because the column types match on both databases.
     Binary,
     Text,
 }
@@ -47,121 +98,17 @@ impl CopyFormat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub table: TableName,
-    /// Table on operations whose catalogids define the subset.
-    pub target_table: TableName,
     pub subset: Subset,
-    /// Columns copied: all the columns of the table on operations.
+    /// Columns copied: all the columns of the table.
     pub columns: Vec<String>,
-    /// Columns used to skip rows that already exist on pipelines: the primary key.
+    /// Columns used to skip rows that already exist on the destination.
     pub key: Vec<String>,
     pub format: CopyFormat,
+    /// How to create the table, if it doesn't exist on the destination.
+    pub create: Option<TableDdl>,
 }
 
 impl Plan {
-    /// Inspects the table on both servers and decides how to copy it. `key`, if given,
-    /// overrides the columns used to skip existing rows.
-    pub fn new(
-        operations: &mut Client,
-        pipelines: &mut Client,
-        spec: &TableSpec,
-        key: Option<&[String]>,
-        target_table: &TableName,
-        force_text: bool,
-    ) -> anyhow::Result<Self> {
-        let table = &spec.table;
-        let catalog_to = spec.catalog_to();
-
-        let mut source = table_columns(operations, &[table.clone(), catalog_to.clone()])
-            .context("failed to read table definitions on operations")?;
-        let source_columns = source
-            .remove(table)
-            .with_context(|| format!("{table} does not exist on operations"))?;
-        let has_column = |columns: &[Column], name: &str| columns.iter().any(|c| c.name == name);
-
-        let subset = if has_column(&source_columns, "catalogid") {
-            if spec.catalog_to.is_some() || spec.column.is_some() {
-                log::warn!("{table} has a catalogid column; ignoring the catalog_to table.");
-            }
-            Subset::Catalogid
-        } else {
-            let catalog_to_columns = source.remove(&catalog_to).with_context(|| {
-                format!(
-                    "{table} has no catalogid column and {catalog_to} does not exist on \
-                     operations; give the catalog_to table as {table}:schema.catalog_to_table"
-                )
-            })?;
-            if !has_column(&catalog_to_columns, "catalogid") {
-                bail!("{catalog_to} has no catalogid column");
-            }
-            let hint = format!("give the column as {table}:{catalog_to}:column");
-            let column = match &spec.column {
-                Some(column) if has_column(&source_columns, column) => column.clone(),
-                Some(column) => bail!("{table} has no {column} column"),
-                None => match primary_key(operations, table)?.as_deref() {
-                    Some([key]) => key.clone(),
-                    Some(key) => bail!(
-                        "the primary key of {table} on operations has {} columns; {hint}",
-                        key.len()
-                    ),
-                    None => bail!("{table} has no primary key on operations; {hint}"),
-                },
-            };
-            if !has_column(&catalog_to_columns, &column) {
-                bail!("{catalog_to} has no {column} column; {hint}");
-            }
-            Subset::CatalogTo { catalog_to, column }
-        };
-
-        let target_columns = table_columns(pipelines, std::slice::from_ref(table))
-            .context("failed to read table definitions on pipelines")?
-            .remove(table)
-            .with_context(|| format!("{table} does not exist on pipelines; create it first"))?;
-        let diff = ColumnDiff::compare(&source_columns, &target_columns);
-        // Column order may differ; the column list is given explicitly.
-        for (columns, side) in [
-            (&diff.missing_on_target, "missing on pipelines"),
-            (
-                &diff.extra_on_target,
-                "on pipelines but not on operations",
-            ),
-        ] {
-            if !columns.is_empty() {
-                bail!("columns {side}: {}", columns.join(", "));
-            }
-        }
-        let format = if force_text {
-            CopyFormat::Text
-        } else if diff.type_mismatches.is_empty() {
-            CopyFormat::Binary
-        } else {
-            for (name, source, target) in &diff.type_mismatches {
-                log::warn!("{table}.{name} is {source} on operations but {target} on pipelines.");
-            }
-            log::warn!("Using text COPY for {table} because of the column type differences.");
-            CopyFormat::Text
-        };
-
-        let key = match key {
-            Some(key) => key.to_vec(),
-            None => default_key(operations, pipelines, table, &source_columns)?,
-        };
-        if let Some(column) = key
-            .iter()
-            .find(|k| !source_columns.iter().any(|c| &c.name == *k))
-        {
-            bail!("key column {column} of {table} is not on operations");
-        }
-
-        Ok(Self {
-            table: table.clone(),
-            target_table: target_table.clone(),
-            subset,
-            columns: source_columns.into_iter().map(|c| c.name).collect(),
-            key,
-            format,
-        })
-    }
-
     /// Comma-separated quoted columns, each prefixed with `prefix.` if given.
     fn column_list(&self, prefix: Option<&str>) -> String {
         self.columns
@@ -174,49 +121,17 @@ impl Plan {
             .join(", ")
     }
 
-    /// Query that selects the subset on operations, for the catalogids in `range`.
-    ///
-    /// The range is applied both to the target table and to the `catalogid` column that
-    /// is matched with it, so that indexes on the latter can be used.
+    /// Query that selects the subset on the source, for the catalogids in `range`.
     pub fn select_sql(&self, range: &CatalogidRange) -> String {
-        let in_range = |column: &str| {
-            range
-                .condition(column)
-                .map(|c| format!(" AND {c}"))
-                .unwrap_or_default()
-        };
-        let catalogids = match range.condition("t.catalogid") {
-            Some(condition) => format!(
-                "SELECT t.catalogid FROM {} AS t WHERE {condition}",
-                self.target_table.quoted()
-            ),
-            None => format!(
-                "SELECT t.catalogid FROM {} AS t",
-                self.target_table.quoted()
-            ),
-        };
-        let condition = match &self.subset {
-            Subset::Catalogid => format!(
-                "s.catalogid IN ({catalogids}){}",
-                in_range("s.catalogid")
-            ),
-            Subset::CatalogTo { catalog_to, column } => format!(
-                "s.{} IN (SELECT c2t.{} FROM {} AS c2t \
-                 WHERE c2t.catalogid IN ({catalogids}){})",
-                quote_ident(column),
-                quote_ident(column),
-                catalog_to.quoted(),
-                in_range("c2t.catalogid")
-            ),
-        };
         format!(
-            "SELECT {} FROM {} AS s WHERE {condition}",
+            "SELECT {} FROM {} AS s WHERE {}",
             self.column_list(Some("s")),
-            self.table.quoted()
+            self.table.quoted(),
+            self.subset.condition("s", range, 1)
         )
     }
 
-    /// `COPY` that streams the subset for `range` out of operations.
+    /// `COPY` that streams the subset for `range` out of the source.
     pub fn copy_out_sql(&self, range: &CatalogidRange) -> String {
         format!(
             "COPY ({}) TO STDOUT (FORMAT {})",
@@ -225,8 +140,8 @@ impl Plan {
         )
     }
 
-    /// Creates the temporary table on pipelines, with the copied columns and their types
-    /// on pipelines, but no constraints. Dropped at the end of the transaction.
+    /// Creates the temporary table on the destination, with the copied columns but no
+    /// constraints. Dropped at the end of the transaction.
     pub fn create_staging_sql(&self) -> String {
         format!(
             "CREATE TEMPORARY TABLE {STAGING} ON COMMIT DROP AS SELECT {} FROM {} WITH NO DATA",
@@ -250,8 +165,8 @@ impl Plan {
     }
 
     /// Inserts the rows of the temporary table that are not in the final table, by
-    /// primary key. `ON CONFLICT DO NOTHING` also skips rows duplicated in the temporary
-    /// table and rows inserted concurrently.
+    /// key. `ON CONFLICT DO NOTHING` also skips rows duplicated in the temporary table
+    /// and rows inserted concurrently.
     pub fn insert_sql(&self) -> String {
         let key_match = self
             .key
@@ -271,28 +186,361 @@ impl Plan {
             s_columns = self.column_list(Some("s")),
         )
     }
+
+    /// Vacuums, freezes and analyses the table after the copy.
+    pub fn vacuum_sql(&self) -> String {
+        format!("VACUUM (FREEZE, ANALYZE) {}", self.table.quoted())
+    }
 }
 
-/// Columns used to skip existing rows when `table_keys.txt` doesn't list the table: the
-/// primary key on pipelines, else on operations, else [`catalog_to_key`].
-fn default_key(
-    operations: &mut Client,
-    pipelines: &mut Client,
-    table: &TableName,
-    columns: &[Column],
-) -> anyhow::Result<Vec<String>> {
-    if let Some(key) = primary_key(pipelines, table)? {
-        return Ok(key);
+/// Options for [`check`].
+#[derive(Debug, Clone, Copy)]
+pub struct CheckOptions {
+    /// Create the tables that don't exist on the destination.
+    pub create_tables: bool,
+    /// Always use text `COPY`.
+    pub text: bool,
+}
+
+/// Checks the configuration against both databases and plans the copy of each table.
+///
+/// For each table, checks that it exists on both databases (or, with `create_tables`,
+/// that it can be created) with the same column names and types, that the columns of
+/// its subset exist, that the user owns it on the destination (needed to change
+/// autovacuum and to vacuum it), and that the key used to skip existing rows can be
+/// found. Then runs every statement of the copy without changing anything: the select on
+/// the source with `EXPLAIN`, and on the destination, in a transaction that is rolled
+/// back, the creation of the table, the temporary table and the insert with `EXPLAIN`.
+///
+/// All the problems found are reported together.
+pub fn check(
+    source: &mut Client,
+    destination: &mut Client,
+    config: &Config,
+    options: CheckOptions,
+) -> anyhow::Result<Vec<Plan>> {
+    let tables: Vec<TableName> = config.tables.iter().map(|t| t.table.clone()).collect();
+    let mut source_tables = tables.clone();
+    for table in &config.tables {
+        if let Mode::Catalogid { target } = &table.mode {
+            source_tables.push(target.clone());
+        }
     }
-    if let Some(key) = primary_key(operations, table)? {
-        return Ok(key);
+    let mut checker = Checker {
+        source_columns: table_columns(source, &source_tables)
+            .context("failed to read the table definitions on the source")?,
+        destination_columns: table_columns(destination, &tables)
+            .context("failed to read the table definitions on the destination")?,
+        destination_relations: relations(destination, &tables)
+            .context("failed to read the tables on the destination")?,
+        source,
+        destination,
+        options,
+        plans: BTreeMap::new(),
+    };
+
+    let mut plans = Vec::new();
+    let mut errors = Vec::new();
+    for table in &config.tables {
+        match checker.plan(table) {
+            Ok(plan) => {
+                checker.plans.insert(plan.table.clone(), plan.clone());
+                plans.push(plan);
+            }
+            Err(table_errors) => errors.extend(
+                table_errors
+                    .into_iter()
+                    .map(|err| format!("{}: {err}", table.table)),
+            ),
+        }
     }
-    catalog_to_key(operations, table, columns)?.with_context(|| {
-        format!(
-            "{table} has no primary key on either server; can't skip existing rows. \
-             Add its key to table_keys.txt"
-        )
-    })
+    if !errors.is_empty() {
+        anyhow::bail!(
+            "the configuration can't be used:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+    Ok(plans)
+}
+
+struct Checker<'a> {
+    source: &'a mut Client,
+    destination: &'a mut Client,
+    options: CheckOptions,
+    source_columns: BTreeMap<TableName, Vec<Column>>,
+    destination_columns: BTreeMap<TableName, Vec<Column>>,
+    destination_relations: BTreeMap<TableName, Relation>,
+    /// Tables already checked, for the tables that join with them.
+    plans: BTreeMap<TableName, Plan>,
+}
+
+impl Checker<'_> {
+    /// Checks a table and plans its copy, or returns the problems found.
+    fn plan(&mut self, config: &TableConfig) -> Result<Plan, Vec<String>> {
+        let table = &config.table;
+        let Some(columns) = self.source_columns.get(table).cloned() else {
+            return Err(vec!["does not exist on the source".into()]);
+        };
+        let has_column = |columns: &[Column], name: &str| columns.iter().any(|c| c.name == name);
+        let mut errors = Vec::new();
+
+        // The table on the destination.
+        let create = match self.destination_columns.get(table) {
+            Some(destination_columns) => {
+                errors.extend(self.check_destination(table, &columns, destination_columns));
+                None
+            }
+            None if self.options.create_tables => match TableDdl::from_source(self.source, table) {
+                Ok(ddl) => Some(ddl),
+                Err(err) => {
+                    return Err(vec![format!(
+                        "failed to read its definition: {err}"
+                    )]);
+                }
+            },
+            None => {
+                return Err(vec![
+                    "does not exist on the destination; create it or use --create-tables".into(),
+                ]);
+            }
+        };
+
+        // The subset.
+        let subset = match &config.mode {
+            Mode::Catalogid { target } => {
+                if !has_column(&columns, "catalogid") {
+                    errors.push("has no catalogid column, needed in catalogid mode".into());
+                }
+                match self.source_columns.get(target) {
+                    None => errors.push(format!(
+                        "target table {target} does not exist on the source"
+                    )),
+                    Some(target_columns) if !has_column(target_columns, "catalogid") => {
+                        errors.push(format!(
+                            "target table {target} has no catalogid column"
+                        ));
+                    }
+                    Some(_) => {}
+                }
+                Subset::Catalogid {
+                    target: target.clone(),
+                }
+            }
+            Mode::Join { join, left, right } => {
+                let Some(parent) = self.plans.get(join) else {
+                    errors.push(format!("joins with {join}, which has errors"));
+                    return Err(errors);
+                };
+                let parent_subset = parent.subset.clone();
+                let join_columns = parent.columns.clone();
+                let (left, right) = match self.join_columns(table, join, left, right) {
+                    Ok(columns) => columns,
+                    Err(err) => {
+                        errors.push(err);
+                        return Err(errors);
+                    }
+                };
+                if !has_column(&columns, &left) {
+                    errors.push(format!("has no {left} column (left)"));
+                }
+                if !join_columns.iter().any(|c| c == &right) {
+                    errors.push(format!(
+                        "join table {join} has no {right} column (right)"
+                    ));
+                }
+                Subset::Join {
+                    join: join.clone(),
+                    left,
+                    right,
+                    parent: Box::new(parent_subset),
+                }
+            }
+        };
+
+        // The key used to skip existing rows.
+        let key = match &config.key {
+            Some(key) => Some(key.clone()),
+            None => match self.default_key(table, &columns, create.is_some()) {
+                Ok(key) => key,
+                Err(err) => {
+                    errors.push(format!("{err:#}"));
+                    None
+                }
+            },
+        };
+        match &key {
+            None => errors.push(
+                "has no primary key on either database, so existing rows can't be skipped; \
+                 give the columns to use as key"
+                    .into(),
+            ),
+            Some(key) => {
+                for column in key.iter().filter(|k| !has_column(&columns, k)) {
+                    errors.push(format!("has no {column} column (key)"));
+                }
+            }
+        }
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let plan = Plan {
+            table: table.clone(),
+            subset,
+            columns: columns.into_iter().map(|c| c.name).collect(),
+            key: key.unwrap_or_default(),
+            format: if self.options.text {
+                CopyFormat::Text
+            } else {
+                CopyFormat::Binary
+            },
+            create,
+        };
+        self.dry_run(&plan)
+            .map_err(|err| vec![format!("{err:#}")])?;
+        Ok(plan)
+    }
+
+    /// Checks that an existing table on the destination matches the source and can be
+    /// written to.
+    fn check_destination(
+        &self,
+        table: &TableName,
+        source: &[Column],
+        destination: &[Column],
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        // Column order may differ; the column list is given explicitly.
+        let diff = ColumnDiff::compare(source, destination);
+        if !diff.missing_on_target.is_empty() {
+            errors.push(format!(
+                "columns missing on the destination: {}",
+                diff.missing_on_target.join(", ")
+            ));
+        }
+        if !diff.extra_on_target.is_empty() {
+            errors.push(format!(
+                "columns on the destination but not on the source: {}",
+                diff.extra_on_target.join(", ")
+            ));
+        }
+        for (name, source, destination) in &diff.type_mismatches {
+            errors.push(format!(
+                "column {name} is {source} on the source but {destination} on the destination"
+            ));
+        }
+        if let Some(relation) = self.destination_relations.get(table) {
+            if relation.kind != "r" {
+                errors.push(format!(
+                    "is a {} on the destination; only ordinary tables are supported",
+                    relation.kind_name()
+                ));
+            }
+            if !relation.is_owner {
+                errors.push(
+                    "the destination user doesn't own the table, which is needed to change \
+                     its autovacuum setting and to vacuum it"
+                        .into(),
+                );
+            }
+        }
+        errors
+    }
+
+    /// Resolves the columns of a join. Missing columns default to the other one, or if
+    /// both are missing and `join` is the `catalog_to_<table>` table, to the primary key
+    /// of the table.
+    fn join_columns(
+        &mut self,
+        table: &TableName,
+        join: &TableName,
+        left: &Option<String>,
+        right: &Option<String>,
+    ) -> Result<(String, String), String> {
+        match (left, right) {
+            (Some(left), Some(right)) => Ok((left.clone(), right.clone())),
+            (Some(column), None) | (None, Some(column)) => Ok((column.clone(), column.clone())),
+            (None, None) if join.name == format!("catalog_to_{}", table.name) => {
+                let key = primary_key(self.source, table)
+                    .map_err(|err| format!("failed to read the primary key: {err}"))?;
+                match key.as_deref() {
+                    Some([key]) => Ok((key.clone(), key.clone())),
+                    Some(key) => Err(format!(
+                        "the primary key has {} columns; give the left and right columns",
+                        key.len()
+                    )),
+                    None => Err(
+                        "has no primary key on the source; give the left and right \
+                                 columns"
+                            .into(),
+                    ),
+                }
+            }
+            (None, None) => Err(format!(
+                "give the left and right columns to join with {join} (they default to the \
+                 primary key only when joining with catalog_to_{})",
+                table.name
+            )),
+        }
+    }
+
+    /// Columns used to skip existing rows when the configuration gives none: the primary
+    /// key on the destination, else on the source, else [`catalog_to_key`].
+    fn default_key(
+        &mut self,
+        table: &TableName,
+        columns: &[Column],
+        creating: bool,
+    ) -> anyhow::Result<Option<Vec<String>>> {
+        if !creating && let Some(key) = primary_key(self.destination, table)? {
+            return Ok(Some(key));
+        }
+        if let Some(key) = primary_key(self.source, table)? {
+            return Ok(Some(key));
+        }
+        catalog_to_key(self.source, table, columns)
+    }
+
+    /// Runs the statements of the copy without changing anything (see [`check`]).
+    fn dry_run(&mut self, plan: &Plan) -> anyhow::Result<()> {
+        let sql = format!(
+            "EXPLAIN {}",
+            plan.select_sql(&CatalogidRange::ALL)
+        );
+        log::debug!("source: {sql}");
+        self.source
+            .batch_execute(&sql)
+            .context("the select on the source fails")?;
+
+        let mut tx = self.destination.transaction()?;
+        if let Some(ddl) = &plan.create {
+            for sql in ddl
+                .before_copy()
+                .chain(ddl.indexes.iter().map(String::as_str))
+            {
+                log::debug!("destination (rolled back): {sql}");
+                tx.batch_execute(sql).with_context(|| {
+                    format!("the table can't be created on the destination: {sql}")
+                })?;
+            }
+        }
+        for (sql, what) in [
+            (
+                plan.create_staging_sql(),
+                "the temporary table can't be created",
+            ),
+            (
+                format!("EXPLAIN {}", plan.insert_sql()),
+                "the insert fails",
+            ),
+        ] {
+            log::debug!("destination (rolled back): {sql}");
+            tx.batch_execute(&sql)
+                .with_context(|| format!("{what} on the destination"))?;
+        }
+        tx.rollback()?;
+        Ok(())
+    }
 }
 
 /// Key used to skip existing rows of a `catalog_to_<name>` table without a primary key:
@@ -300,7 +548,7 @@ fn default_key(
 /// source_id` for `catalog_to_gaia_dr3_source`). `None` for other tables, or if `<name>`
 /// has no single-column primary key that is also a column of the table.
 fn catalog_to_key(
-    operations: &mut Client,
+    source: &mut Client,
     table: &TableName,
     columns: &[Column],
 ) -> anyhow::Result<Option<Vec<String>>> {
@@ -308,7 +556,7 @@ fn catalog_to_key(
         return Ok(None);
     };
     let matched_table = TableName::new(&table.schema, matched_table);
-    let key = match primary_key(operations, &matched_table)?.as_deref() {
+    let key = match primary_key(source, &matched_table)?.as_deref() {
         Some([key]) if columns.iter().any(|c| &c.name == key) => key.clone(),
         _ => return Ok(None),
     };
@@ -323,20 +571,35 @@ fn catalog_to_key(
 mod tests {
     use super::*;
 
+    fn target() -> Subset {
+        Subset::Catalogid {
+            target: TableName::new("targetdb", "target"),
+        }
+    }
+
+    fn catalog_to() -> Subset {
+        Subset::Join {
+            join: TableName::new("catalogdb", "catalog_to_gaia_dr3_source"),
+            left: "source_id".into(),
+            right: "source_id".into(),
+            parent: Box::new(target()),
+        }
+    }
+
     fn plan(subset: Subset) -> Plan {
         Plan {
             table: TableName::new("catalogdb", "gaia_dr3_source"),
-            target_table: TableName::new("targetdb", "target"),
             subset,
             columns: vec!["source_id".into(), "ra".into()],
             key: vec!["source_id".into()],
             format: CopyFormat::Binary,
+            create: None,
         }
     }
 
     #[test]
     fn select_by_catalogid() {
-        let plan = plan(Subset::Catalogid);
+        let plan = plan(target());
         assert_eq!(
             plan.select_sql(&CatalogidRange::ALL),
             "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"gaia_dr3_source\" AS s \
@@ -355,16 +618,17 @@ mod tests {
     }
 
     #[test]
-    fn select_through_catalog_to() {
-        let plan = plan(Subset::CatalogTo {
-            catalog_to: TableName::new("catalogdb", "catalog_to_gaia_dr3_source"),
-            column: "source_id".into(),
-        });
+    fn select_by_join() {
+        let plan = plan(catalog_to());
+        assert_eq!(
+            plan.subset.target(),
+            &TableName::new("targetdb", "target")
+        );
         assert_eq!(
             plan.select_sql(&CatalogidRange::ALL),
             "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"gaia_dr3_source\" AS s \
-             WHERE s.\"source_id\" IN (SELECT c2t.\"source_id\" FROM \
-             \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS c2t WHERE c2t.catalogid IN \
+             WHERE s.\"source_id\" IN (SELECT j1.\"source_id\" FROM \
+             \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS j1 WHERE j1.catalogid IN \
              (SELECT t.catalogid FROM \"targetdb\".\"target\" AS t))"
         );
         let range = CatalogidRange {
@@ -374,11 +638,11 @@ mod tests {
         assert_eq!(
             plan.select_sql(&range),
             "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"gaia_dr3_source\" AS s \
-             WHERE s.\"source_id\" IN (SELECT c2t.\"source_id\" FROM \
-             \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS c2t WHERE c2t.catalogid IN \
+             WHERE s.\"source_id\" IN (SELECT j1.\"source_id\" FROM \
+             \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS j1 WHERE j1.catalogid IN \
              (SELECT t.catalogid FROM \"targetdb\".\"target\" AS t \
              WHERE t.catalogid >= 10 AND t.catalogid < 20) \
-             AND c2t.catalogid >= 10 AND c2t.catalogid < 20)"
+             AND j1.catalogid >= 10 AND j1.catalogid < 20)"
         );
         assert!(
             plan.copy_out_sql(&range)
@@ -387,8 +651,27 @@ mod tests {
     }
 
     #[test]
+    fn select_by_nested_join() {
+        let mut plan = plan(Subset::Join {
+            join: TableName::new("catalogdb", "gaia_dr3_source"),
+            left: "id".into(),
+            right: "source_id".into(),
+            parent: Box::new(catalog_to()),
+        });
+        plan.table = TableName::new("catalogdb", "xp");
+        assert_eq!(
+            plan.select_sql(&CatalogidRange::ALL),
+            "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"xp\" AS s \
+             WHERE s.\"id\" IN (SELECT j1.\"source_id\" FROM \"catalogdb\".\"gaia_dr3_source\" \
+             AS j1 WHERE j1.\"source_id\" IN (SELECT j2.\"source_id\" FROM \
+             \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS j2 WHERE j2.catalogid IN \
+             (SELECT t.catalogid FROM \"targetdb\".\"target\" AS t)))"
+        );
+    }
+
+    #[test]
     fn insert_skips_existing_rows() {
-        let mut plan = plan(Subset::Catalogid);
+        let mut plan = plan(target());
         plan.key = vec!["catalogid".into(), "version_id".into()];
         assert_eq!(
             plan.insert_sql(),

@@ -1,7 +1,7 @@
 [package]
 name = "sdss-db-subset"
 version = "0.1.0-alpha.0"
-description = "Copy the subset of large SDSS-VI catalogue tables used by targetdb from operations to pipelines."
+description = "Copy the subset of large SDSS-VI catalogue tables associated with targets from one database to another."
 readme = "README.md"
 authors.workspace = true
 edition.workspace = true
@@ -16,8 +16,11 @@ path = "src/main.rs"
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
+ctrlc = { workspace = true, features = ["termination"] }
 log = { workspace = true }
 sdss-db = { workspace = true }
+serde = { workspace = true }
+serde_norway = { workspace = true }
 simplelog = { workspace = true }
 
 [lints]

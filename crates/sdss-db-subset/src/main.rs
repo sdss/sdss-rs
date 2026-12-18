@@ -1,25 +1,36 @@
-//! `sdss-db-subset`: copy the subset of large catalogue tables associated with the
-//! targets in targetdb from operations to pipelines.
+//! `sdss-db-subset`: copy the subset of large catalogue tables associated with a set of
+//! targets from a source to a destination database.
 
+mod autovacuum;
 mod chunks;
 mod cli;
+mod config;
 mod copy;
+mod create;
+mod generate;
+mod interrupt;
 mod plan;
-mod tables;
+mod relations;
 
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use clap::Parser;
-use sdss_db::Server;
 use sdss_db::postgres::Client;
+use sdss_db::{Server, TableName};
 use simplelog::{ColorChoice, ConfigBuilder, LevelFilter, TermLogger, TerminalMode};
 
 use crate::chunks::{CatalogidRange, catalogid_ranges};
 use crate::cli::Cli;
+use crate::config::Config;
 use crate::copy::copy_table;
-use crate::plan::Plan;
-use crate::tables::TableSpec;
+use crate::plan::{CheckOptions, Plan};
+
+/// Catalogid ranges of each target table.
+type Ranges = BTreeMap<TableName, Vec<CatalogidRange>>;
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -38,120 +49,267 @@ fn main() -> anyhow::Result<()> {
         TerminalMode::Mixed,
         ColorChoice::Auto,
     )?;
+    interrupt::install().context("failed to install the Ctrl-C handler")?;
 
-    let specs = if cli.tables.is_empty() {
-        TableSpec::defaults().map_err(|err| anyhow::anyhow!("invalid default_tables.txt, {err}"))?
-    } else {
-        cli.tables.clone()
-    };
-    let links =
-        TableSpec::links().map_err(|err| anyhow::anyhow!("invalid table_links.txt, {err}"))?;
-    let specs: Vec<TableSpec> = specs
-        .into_iter()
-        .map(|spec| spec.with_link(&links))
-        .collect();
-    let keys =
-        tables::table_keys().map_err(|err| anyhow::anyhow!("invalid table_keys.txt, {err}"))?;
-    if specs.is_empty() {
-        bail!("no tables to copy: use --table or add tables to default_tables.txt");
+    let connect_timeout = Duration::from_secs(cli.connect_timeout);
+    let source = Server::new("source", &cli.source, connect_timeout)?;
+    if cli.catalog_schema.is_some() && cli.generate_config.is_none() {
+        bail!("--catalog-schema only applies to --generate-config");
+    }
+    if let Some(output) = &cli.generate_config {
+        let schema = cli.catalog_schema.as_deref().unwrap_or("catalogdb");
+        return generate_config(&source, schema, output);
     }
 
+    // Both are required by the CLI without --generate-config.
+    let (Some(config_path), Some(destination)) = (&cli.config, &cli.destination) else {
+        bail!("CONFIG and --destination are required");
+    };
+    let config = Config::load(config_path)?;
     log::info!(
         "Starting sdss-db-subset v{}",
         env!("CARGO_PKG_VERSION")
     );
 
-    let connect_timeout = Duration::from_secs(cli.connect_timeout);
-    let operations = Server::new("operations", &cli.operations_uri, connect_timeout)?;
-    let pipelines = Server::new("pipelines", &cli.pipelines_uri, connect_timeout)?;
-    log::debug!("Servers: {operations}, {pipelines}");
+    let destination = Server::new("destination", destination, connect_timeout)?;
+    log::info!("Copying from the {source} to the {destination}.");
+    let mut clients = Clients::connect(&source, &destination)?;
 
-    let mut clients = Clients::connect(&operations, &pipelines)?;
-    let ranges = catalogid_ranges(
-        &mut clients.operations,
-        &cli.target_table,
-        cli.chunk_size,
-    )
-    .with_context(|| {
-        format!(
-            "failed to split the catalogids of {}",
-            cli.target_table
-        )
-    })?;
     log::info!(
-        "Copying in {} chunk(s) of up to {} catalogids from {}.",
-        ranges.len(),
-        sdss_db::fmt::thousands(i64::try_from(cli.chunk_size).unwrap_or(i64::MAX)),
-        cli.target_table
+        "Checking the {} table(s) in {}.",
+        config.tables.len(),
+        config_path.display()
     );
+    let plans = plan::check(
+        &mut clients.source,
+        &mut clients.destination,
+        &config,
+        CheckOptions {
+            create_tables: cli.create_tables,
+            text: cli.text,
+        },
+    )?;
+    log::info!("The configuration is valid.");
 
+    let ranges = split_catalogids(&mut clients.source, &plans, cli.chunk_size)?;
+    if cli.dry_run {
+        for plan in &plans {
+            print_plan(plan, &ranges[plan.subset.target()]);
+        }
+        return Ok(());
+    }
+
+    create_tables(&mut clients.destination, &plans)?;
+
+    let tables: Vec<TableName> = plans.iter().map(|plan| plan.table.clone()).collect();
+    let guard = autovacuum::Guard::disable(&destination, &mut clients.destination, &tables)?;
+    let result = run(
+        &cli,
+        &source,
+        &destination,
+        clients,
+        &plans,
+        &ranges,
+    );
+    let restored = guard.restore();
+
+    match (result, restored) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(err), Ok(())) | (Ok(()), Err(err)) => Err(err),
+        (Err(err), Err(restore_err)) => {
+            log::error!("{restore_err:#}");
+            Err(err)
+        }
+    }
+}
+
+/// Copies the tables, creates the deferred indexes of the tables created by this run and
+/// vacuums the tables if asked to. Errors in a table are logged and the next one is still
+/// processed; the error returned at the end lists them.
+fn run(
+    cli: &Cli,
+    source: &Server,
+    destination: &Server,
+    mut clients: Clients,
+    plans: &[Plan],
+    ranges: &Ranges,
+) -> anyhow::Result<()> {
     let mut failed = Vec::new();
 
-    for spec in &specs {
-        let table = &spec.table;
-        let result = Plan::new(
-            &mut clients.operations,
-            &mut clients.pipelines,
-            spec,
-            keys.get(&spec.table).map(Vec::as_slice),
-            &cli.target_table,
-            cli.text,
-        )
-        .and_then(|plan| {
-            if cli.dry_run {
-                print_plan(&plan, &ranges);
-                return Ok(());
+    for plan in plans {
+        if interrupt::is_interrupted() {
+            break;
+        }
+        let table = &plan.table;
+        log::info!("{table}: copying.");
+        let result = copy_table(
+            &mut clients.source,
+            &mut clients.destination,
+            plan,
+            &ranges[plan.subset.target()],
+            cli.work_mem.as_deref(),
+        );
+        match result {
+            Ok(stats) => log::info!(
+                "{table}: done in {} ({} streamed); {} of {} rows were new.",
+                sdss_db::fmt::seconds(stats.elapsed.as_secs_f64()),
+                sdss_db::fmt::bytes(stats.bytes as f64),
+                sdss_db::fmt::thousands(stats.inserted as i64),
+                sdss_db::fmt::thousands(stats.copied as i64),
+            ),
+            Err(err) => {
+                log::error!("{table}: {err:#}");
+                failed.push(format!("{table} (copy)"));
+                // A failure in the middle of a COPY can leave a connection in an
+                // unusable state, so start the next table with new ones.
+                clients = Clients::connect(source, destination)?;
             }
-            log::info!("{table}: copying from operations.");
-            copy_table(
-                &mut clients.operations,
-                &mut clients.pipelines,
-                &plan,
-                &ranges,
-                cli.work_mem.as_deref(),
-            )
-            .map(|stats| {
-                log::info!(
-                    "{table}: done in {} ({} streamed); {} of {} rows were new.",
-                    sdss_db::fmt::seconds(stats.elapsed.as_secs_f64()),
-                    sdss_db::fmt::bytes(stats.bytes as f64),
-                    sdss_db::fmt::thousands(stats.inserted as i64),
-                    sdss_db::fmt::thousands(stats.copied as i64),
-                );
-            })
-        });
-
-        if let Err(err) = result {
-            log::error!("{table}: {err:#}");
-            failed.push(table.to_string());
-            // A failure in the middle of a COPY can leave a connection in an unusable
-            // state, so start the next table with new ones.
-            clients = Clients::connect(&operations, &pipelines)?;
         }
     }
 
+    // Indexes of the tables created by this run, built now that they are full.
+    for plan in plans {
+        let Some(ddl) = &plan.create else { continue };
+        if ddl.indexes.is_empty() {
+            continue;
+        }
+        if interrupt::is_interrupted() {
+            log::warn!(
+                "{}: the indexes were not created. Create them with:\n{};",
+                plan.table,
+                ddl.indexes.join(";\n")
+            );
+            continue;
+        }
+        log::info!(
+            "{}: creating {} index(es).",
+            plan.table,
+            ddl.indexes.len()
+        );
+        let start = Instant::now();
+        for sql in &ddl.indexes {
+            log::debug!("destination: {sql}");
+            if let Err(err) = clients.destination.batch_execute(sql) {
+                log::error!(
+                    "{}: failed to create an index ({sql}): {err}",
+                    plan.table
+                );
+                failed.push(format!("{} (index)", plan.table));
+                clients = Clients::connect(source, destination)?;
+            }
+        }
+        log::info!(
+            "{}: indexes created in {}.",
+            plan.table,
+            sdss_db::fmt::seconds(start.elapsed().as_secs_f64())
+        );
+    }
+
+    if cli.vacuum && !interrupt::is_interrupted() {
+        for plan in plans {
+            if interrupt::is_interrupted() {
+                break;
+            }
+            let sql = plan.vacuum_sql();
+            log::info!("{}: vacuuming.", plan.table);
+            log::debug!("destination: {sql}");
+            let start = Instant::now();
+            match clients.destination.batch_execute(&sql) {
+                Ok(()) => log::info!(
+                    "{}: vacuumed in {}.",
+                    plan.table,
+                    sdss_db::fmt::seconds(start.elapsed().as_secs_f64())
+                ),
+                Err(err) => {
+                    log::error!("{}: failed to vacuum: {err}", plan.table);
+                    failed.push(format!("{} (vacuum)", plan.table));
+                    clients = Clients::connect(source, destination)?;
+                }
+            }
+        }
+    }
+
+    interrupt::check()?;
     if !failed.is_empty() {
         bail!(
-            "{} of {} tables failed: {}",
+            "{} step(s) failed: {}",
             failed.len(),
-            specs.len(),
             failed.join(", ")
         );
     }
-    log::info!("All {} tables done.", specs.len());
+    log::info!("All {} tables done.", plans.len());
+    Ok(())
+}
+
+/// Splits the catalogids of each target table into chunks.
+fn split_catalogids(
+    source: &mut Client,
+    plans: &[Plan],
+    chunk_size: u64,
+) -> anyhow::Result<Ranges> {
+    let mut ranges = Ranges::new();
+    for plan in plans {
+        let target = plan.subset.target();
+        if ranges.contains_key(target) {
+            continue;
+        }
+        let target_ranges = catalogid_ranges(source, target, chunk_size)
+            .with_context(|| format!("failed to split the catalogids of {target}"))?;
+        log::info!(
+            "Copying in {} chunk(s) of up to {} catalogids of {target}.",
+            target_ranges.len(),
+            sdss_db::fmt::thousands(i64::try_from(chunk_size).unwrap_or(i64::MAX)),
+        );
+        ranges.insert(target.clone(), target_ranges);
+    }
+    Ok(ranges)
+}
+
+/// Creates the tables missing on the destination, with their primary key. Each table
+/// is created in its own transaction.
+fn create_tables(destination: &mut Client, plans: &[Plan]) -> anyhow::Result<()> {
+    for plan in plans {
+        let Some(ddl) = &plan.create else { continue };
+        let mut tx = destination.transaction()?;
+        for sql in ddl.before_copy() {
+            log::debug!("destination: {sql}");
+            tx.batch_execute(sql)
+                .with_context(|| format!("failed to create {}", plan.table))?;
+        }
+        tx.commit()?;
+        log::info!("{}: created on the destination.", plan.table);
+    }
+    Ok(())
+}
+
+/// Writes a configuration generated from the source to `output` (`-` for standard
+/// output). Doesn't overwrite an existing file.
+fn generate_config(source: &Server, schema: &str, output: &Path) -> anyhow::Result<()> {
+    let mut client = source.connect()?;
+    let tables = generate::read_schema(&mut client, schema)
+        .with_context(|| format!("failed to read the {schema} schema of the {source}"))?;
+    let yaml = generate::generate(&tables, schema, source)?;
+    if output == Path::new("-") {
+        std::io::stdout().write_all(yaml.as_bytes())?;
+        return Ok(());
+    }
+    std::fs::File::create_new(output)
+        .and_then(|mut file| file.write_all(yaml.as_bytes()))
+        .with_context(|| format!("failed to write {}", output.display()))?;
+    log::info!("Configuration written to {}.", output.display());
     Ok(())
 }
 
 struct Clients {
-    operations: Client,
-    pipelines: Client,
+    source: Client,
+    destination: Client,
 }
 
 impl Clients {
-    fn connect(operations: &Server, pipelines: &Server) -> anyhow::Result<Self> {
+    fn connect(source: &Server, destination: &Server) -> anyhow::Result<Self> {
         Ok(Self {
-            operations: operations.connect()?,
-            pipelines: pipelines.connect()?,
+            source: source.connect()?,
+            destination: destination.connect()?,
         })
     }
 }
@@ -159,16 +317,33 @@ impl Clients {
 /// Prints the statements that would be run for a table, for the first chunk.
 fn print_plan(plan: &Plan, ranges: &[CatalogidRange]) {
     let first = ranges.first().copied().unwrap_or(CatalogidRange::ALL);
-    println!("-- {} (key: {})", plan.table, plan.key.join(", "));
+    println!(
+        "-- {} (subset of {}; key: {})",
+        plan.table,
+        plan.subset.target(),
+        plan.key.join(", ")
+    );
+    if let Some(ddl) = &plan.create {
+        println!("-- on the destination, before copying:");
+        for sql in ddl.before_copy() {
+            println!("{sql};");
+        }
+    }
     if ranges.len() > 1 {
         println!("-- chunk 1 of {} ({first}):", ranges.len());
     }
-    println!("-- on operations:");
+    println!("-- on the source:");
     println!("{};", plan.copy_out_sql(&first));
-    println!("-- on pipelines, in one transaction per chunk:");
+    println!("-- on the destination, in one transaction per chunk:");
     println!("{};", plan.create_staging_sql());
     println!("{};", plan.copy_in_sql());
     println!("{};", plan.analyze_staging_sql());
     println!("{};", plan.insert_sql());
+    if let Some(ddl) = plan.create.as_ref().filter(|ddl| !ddl.indexes.is_empty()) {
+        println!("-- on the destination, after copying all the tables:");
+        for sql in &ddl.indexes {
+            println!("{sql};");
+        }
+    }
     println!();
 }

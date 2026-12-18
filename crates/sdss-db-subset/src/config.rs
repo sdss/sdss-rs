@@ -1,0 +1,302 @@
+//! The configuration file: the tables to copy and how each one is subset.
+//!
+//! ```yaml
+//! tables:
+//!   - table: catalogdb.catalog
+//!     mode: catalogid                    # rows whose catalogid is in targetdb.target
+//!   - table: catalogdb.catalog_to_gaia_dr3_source
+//!     mode: catalogid
+//!     target: targetdb.target            # optional; the default
+//!   - table: catalogdb.gaia_dr3_source
+//!     mode: join                         # rows that join with the subset of another table
+//!     join: catalogdb.catalog_to_gaia_dr3_source
+//!     # left/right default to the primary key, because the join table is the
+//!     # catalog_to table of this one.
+//!   - table: catalogdb.gaia_dr3_xp_params
+//!     mode: join
+//!     join: catalogdb.gaia_dr3_source
+//!     left: source_id                    # column of this table
+//!     right: source_id                   # column of the join table
+//!     key: [source_id]                   # optional; columns used to skip existing rows
+//! ```
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use anyhow::{Context, bail};
+use sdss_db::TableName;
+use serde::Deserialize;
+
+/// Table whose catalogids define the subset of `catalogid` tables, if none is given.
+pub const DEFAULT_TARGET_TABLE: &str = "targetdb.target";
+
+/// A validated configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// Tables to copy, in order. A `join` table comes after the table it joins with.
+    pub tables: Vec<TableConfig>,
+}
+
+/// A table to copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableConfig {
+    pub table: TableName,
+    pub mode: Mode,
+    /// Columns used to skip rows that already exist on the destination. By default,
+    /// the primary key.
+    pub key: Option<Vec<String>>,
+}
+
+/// How the rows of a table are selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    /// Rows whose `catalogid` is in `target`.
+    Catalogid { target: TableName },
+    /// Rows whose `left` column matches the `right` column of a row in the subset of
+    /// `join`, which is defined earlier in the configuration. Columns not given are
+    /// resolved against the database (see [`crate::plan`]).
+    Join {
+        join: TableName,
+        left: Option<String>,
+        right: Option<String>,
+    },
+}
+
+/// The file as written, before validation.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    tables: Vec<RawTable>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTable {
+    table: String,
+    mode: RawMode,
+    target: Option<String>,
+    join: Option<String>,
+    left: Option<String>,
+    right: Option<String>,
+    key: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawMode {
+    Catalogid,
+    Join,
+}
+
+impl Config {
+    /// Reads and validates a configuration file.
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("invalid configuration file {}", path.display()))
+    }
+
+    /// Parses and validates a configuration. Checks everything that doesn't need a
+    /// database; all the problems found are reported together.
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let raw: RawConfig = serde_norway::from_str(text)?;
+        if raw.tables.is_empty() {
+            bail!("no tables to copy");
+        }
+
+        let mut errors = Vec::new();
+        let mut tables: Vec<TableConfig> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (i, raw) in raw.tables.into_iter().enumerate() {
+            let label = format!("tables[{i}] ({})", raw.table.trim());
+            match TableConfig::from_raw(raw, &seen) {
+                Ok(table) => {
+                    if !seen.insert(table.table.clone()) {
+                        errors.push(format!("{label}: listed more than once"));
+                    }
+                    tables.push(table);
+                }
+                Err(err) => errors.push(format!("{label}: {err}")),
+            }
+        }
+        if !errors.is_empty() {
+            bail!("{}", errors.join("\n"));
+        }
+        Ok(Self { tables })
+    }
+}
+
+impl TableConfig {
+    /// Validates a table. `previous` are the tables defined before it.
+    fn from_raw(raw: RawTable, previous: &BTreeSet<TableName>) -> Result<Self, String> {
+        let table = parse_table_name(&raw.table)?;
+        let key = match raw.key {
+            Some(key) if key.is_empty() => return Err("key is empty".into()),
+            Some(key) => Some(
+                key.into_iter()
+                    .map(|column| non_empty(Some(column)).ok_or("empty column name in key"))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            None => None,
+        };
+        let not_allowed =
+            |field: &str, mode: &str| format!("{field} is not allowed in {mode} mode");
+
+        let mode = match raw.mode {
+            RawMode::Catalogid => {
+                for (field, value) in [
+                    ("join", &raw.join),
+                    ("left", &raw.left),
+                    ("right", &raw.right),
+                ] {
+                    if value.is_some() {
+                        return Err(not_allowed(field, "catalogid"));
+                    }
+                }
+                let target = raw.target.as_deref().unwrap_or(DEFAULT_TARGET_TABLE);
+                Mode::Catalogid {
+                    target: parse_table_name(target).map_err(|err| format!("target: {err}"))?,
+                }
+            }
+            RawMode::Join => {
+                if raw.target.is_some() {
+                    return Err(not_allowed("target", "join"));
+                }
+                let join = raw
+                    .join
+                    .ok_or("join mode needs the table to join with, in join")?;
+                let join = parse_table_name(&join).map_err(|err| format!("join: {err}"))?;
+                if join == table {
+                    return Err("a table can't be joined with itself".into());
+                }
+                if !previous.contains(&join) {
+                    return Err(format!(
+                        "joins with {join}, which must be defined earlier in the configuration"
+                    ));
+                }
+                Mode::Join {
+                    join,
+                    left: non_empty(raw.left),
+                    right: non_empty(raw.right),
+                }
+            }
+        };
+        Ok(Self { table, mode, key })
+    }
+}
+
+/// The value trimmed, or `None` if missing or empty.
+fn non_empty(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Parses `schema.table`. The schema is required.
+pub fn parse_table_name(s: &str) -> Result<TableName, String> {
+    let s = s.trim();
+    match s.split_once('.') {
+        Some((schema, name)) if !schema.is_empty() && !name.is_empty() && !name.contains('.') => {
+            Ok(TableName::new(schema, name))
+        }
+        _ => Err(format!(
+            "invalid table name {s:?}; expected schema.table"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(s: &str) -> TableName {
+        parse_table_name(s).unwrap()
+    }
+
+    #[test]
+    fn example_parses() {
+        let config = Config::parse(include_str!("../config.example.yaml")).unwrap();
+        assert_eq!(config.tables[0].table, name("catalogdb.catalog"));
+    }
+
+    #[test]
+    fn modes() {
+        let config = Config::parse(
+            "tables:
+               - table: a.c2t
+                 mode: catalogid
+               - table: a.t
+                 mode: catalogid
+                 target: b.targets
+               - table: a.x
+                 mode: join
+                 join: a.c2t
+               - table: a.y
+                 mode: join
+                 join: a.x
+                 left: ' id '
+                 right: ''
+                 key: [id, other]
+            ",
+        )
+        .unwrap();
+        let modes: Vec<_> = config.tables.iter().map(|t| t.mode.clone()).collect();
+        assert_eq!(
+            modes,
+            [
+                Mode::Catalogid {
+                    target: name(DEFAULT_TARGET_TABLE)
+                },
+                Mode::Catalogid {
+                    target: name("b.targets")
+                },
+                Mode::Join {
+                    join: name("a.c2t"),
+                    left: None,
+                    right: None
+                },
+                Mode::Join {
+                    join: name("a.x"),
+                    left: Some("id".into()),
+                    right: None
+                },
+            ]
+        );
+        assert_eq!(
+            config.tables[3].key.as_deref(),
+            Some(&["id".to_owned(), "other".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn errors() {
+        let err = |text: &str| Config::parse(text).unwrap_err().to_string();
+        assert!(err("tables: []").contains("no tables"));
+        assert!(err("tables:\n - {table: a.b, mode: other}").contains("unknown variant"));
+        assert!(
+            err("tables:\n - {table: a.b, mode: catalogid, typo: 1}").contains("unknown field")
+        );
+        assert!(err("tables:\n - {table: b, mode: catalogid}").contains("expected schema.table"));
+        assert!(
+            err("tables:\n - {table: a.b, mode: catalogid, join: a.c}")
+                .contains("join is not allowed")
+        );
+        assert!(
+            err("tables:\n - {table: a.b, mode: join, target: a.c}")
+                .contains("target is not allowed")
+        );
+        assert!(err("tables:\n - {table: a.b, mode: join}").contains("needs the table"));
+        assert!(err("tables:\n - {table: a.b, mode: join, join: a.b}").contains("itself"));
+        assert!(err("tables:\n - {table: a.b, mode: catalogid, key: []}").contains("key is empty"));
+
+        // Joins must come after the table they join with; all errors are reported.
+        let message = err("tables:
+             - {table: a.x, mode: join, join: a.c2t}
+             - {table: a.c2t, mode: catalogid}
+             - {table: a.c2t, mode: catalogid}");
+        assert!(
+            message.contains("tables[0] (a.x): joins with a.c2t, which must be defined earlier")
+        );
+        assert!(message.contains("tables[2] (a.c2t): listed more than once"));
+    }
+}

@@ -1,0 +1,95 @@
+# sdss-db-subset configuration: the tables to copy, in order, and how each one is subset.
+#
+# Each table (schema.table) has one of two modes:
+#
+#   catalogid  Rows whose catalogid is in `target` (default: targetdb.target). The table
+#              and the target table must have a catalogid column.
+#
+#   join       Rows whose `left` column matches the `right` column of a row in the
+#              subset of the `join` table, which must be defined earlier in this file.
+#              If `left` and `right` are both omitted and `join` is the catalog_to
+#              table of this one (catalog_to_<table>), the primary key of the table is
+#              used for both. If only one is given, the other defaults to the same name.
+#
+# Optionally, `key` gives the columns used to skip rows that already exist on the
+# destination. By default the primary key of the table is used (on the destination, else
+# on the source), or for catalog_to_<name> tables without one, catalogid and the column
+# named like the primary key of <name>.
+
+tables:
+  - table: catalogdb.catalog
+    mode: catalogid
+
+  - table: catalogdb.catalog_to_allwise
+    mode: catalogid
+  - table: catalogdb.catalog_to_gaia_dr3_source
+    mode: catalogid
+  - table: catalogdb.catalog_to_hic_v1
+    mode: catalogid
+  - table: catalogdb.catalog_to_sdss5_skies_v2
+    mode: catalogid
+  - table: catalogdb.catalog_to_twomass_psc
+    mode: catalogid
+
+  - table: catalogdb.allwise
+    mode: join
+    join: catalogdb.catalog_to_allwise
+  - table: catalogdb.gaia_dr3_source
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+  - table: catalogdb.hic_v1
+    mode: join
+    join: catalogdb.catalog_to_hic_v1
+  - table: catalogdb.sdss5_skies_v2
+    mode: join
+    join: catalogdb.catalog_to_sdss5_skies_v2
+  - table: catalogdb.twomass_psc
+    mode: join
+    join: catalogdb.catalog_to_twomass_psc
+
+  # Gaia DR3 tables linked by source_id.
+  - table: catalogdb.gaia_dr3_allwise_best_neighbour
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id
+  - table: catalogdb.gaia_dr3_allwise_neighbourhood
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id
+  - table: catalogdb.gaia_dr3_astrophysical_parameters
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id
+  - table: catalogdb.gaia_dr3_tmass_psc_xsc_best_neighbour
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id
+  - table: catalogdb.gaia_dr3_tmass_psc_xsc_neighbourhood
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id
+  - table: catalogdb.gaia_dr3_tycho2tdsc_merge_best_neighbour
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id
+  - table: catalogdb.gaia_dr3_tycho2tdsc_merge_neighbourhood
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id
+  - table: catalogdb.gaia_dr3_vari_summary
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id
+  - table: catalogdb.gaia_dr3_xp_params
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id
+    key: [source_id] # The table has no primary key.
+  - table: catalogdb.gaia_dr3_xp_sampled_mean_spectrum
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id
+  - table: catalogdb.gaia_dr3_xp_summary
+    mode: join
+    join: catalogdb.catalog_to_gaia_dr3_source
+    left: source_id

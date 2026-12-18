@@ -1,31 +1,29 @@
 //! Command-line interface definition.
 
+use std::path::PathBuf;
+
 use clap::Parser;
-use sdss_db::TableName;
 
-use crate::tables::{TableSpec, parse_table_name};
-
-/// Default connection URI for the operations server (source).
-pub const DEFAULT_OPERATIONS_URI: &str = "postgresql://sdss_user@operations.sdss.org:5432/sdss6db";
-
-/// Default connection URI for the pipelines server (destination).
-pub const DEFAULT_PIPELINES_URI: &str = "postgresql://sdss_user@pipelines.sdss.org:5432/sdss6db";
-
-/// Default table whose `catalogid` values define the subset.
-pub const DEFAULT_TARGET_TABLE: &str = "targetdb.target";
-
-/// Copies to pipelines the rows of large catalogue tables on operations that are
-/// associated with a catalogid in targetdb.target, skipping rows that already exist on
-/// pipelines.
+/// Copies from a source to a destination database the rows of large catalogue tables
+/// that are associated with a set of targets, skipping rows that already exist on the
+/// destination.
 ///
-/// Tables with a `catalogid` column (`catalog`, `catalog_to_*`) are subset directly by
-/// catalogid. Other tables (e.g. `gaia_dr3_source`) are subset through their
-/// `catalog_to_*` table: only rows whose primary key is matched by a
-/// `catalog_to_*` row with a catalogid in the target table are copied.
+/// The tables to copy and how each one is subset are defined in a YAML configuration
+/// file (see `config.example.yaml`). In `catalogid` mode, a table is subset by the
+/// catalogids in a target table (by default `targetdb.target`). In `join` mode, by the
+/// rows that join with the subset of a table defined earlier in the file.
 ///
-/// For each table the subset is streamed with `COPY` into a temporary table on
-/// pipelines, and then inserted into the final table, skipping rows whose primary key is
-/// already there. Each table is copied in its own transaction.
+/// Before copying anything, the configuration is checked against both databases: the
+/// tables must have the same column names and types on both (indexes and primary keys
+/// may differ), and every statement of the copy is tried without changing anything.
+///
+/// For each table the subset is streamed with `COPY` into a temporary table on the
+/// destination, and then inserted into the final table, skipping rows whose key is
+/// already there. Autovacuum is disabled on the destination tables during the copy and
+/// then restored to its original setting.
+///
+/// With `--generate-config`, writes instead a configuration with the `catalog`,
+/// `catalog_to_<name>` and `<name>` tables of the source, without copying anything.
 ///
 /// Connection URIs follow the libpq format (`postgresql://user@host:port/dbname` or
 /// `host=... user=... dbname=...`). Passwords not included in the URI are read from
@@ -33,44 +31,56 @@ pub const DEFAULT_TARGET_TABLE: &str = "targetdb.target";
 #[derive(Debug, Parser)]
 #[command(version, about, long_about)]
 pub struct Cli {
-    /// Connection URI for the operations server, where rows are read from.
+    /// YAML file with the tables to copy.
     #[arg(
+        value_name = "CONFIG",
+        required_unless_present = "generate_config",
+        conflicts_with = "generate_config"
+    )]
+    pub config: Option<PathBuf>,
+
+    /// Connection URI for the source database, where rows are read from.
+    #[arg(
+        short,
         long,
-        env = "SDSS_DB_SUBSET_OPERATIONS_URI",
-        default_value = DEFAULT_OPERATIONS_URI,
+        env = "SDSS_DB_SUBSET_SOURCE",
         value_name = "URI",
         hide_env_values = true
     )]
-    pub operations_uri: String,
+    pub source: String,
 
-    /// Connection URI for the pipelines server, where rows are inserted.
+    /// Connection URI for the destination database, where rows are inserted.
     #[arg(
+        short,
         long,
-        env = "SDSS_DB_SUBSET_PIPELINES_URI",
-        default_value = DEFAULT_PIPELINES_URI,
+        env = "SDSS_DB_SUBSET_DESTINATION",
         value_name = "URI",
-        hide_env_values = true
+        hide_env_values = true,
+        required_unless_present = "generate_config"
     )]
-    pub pipelines_uri: String,
+    pub destination: Option<String>,
 
-    /// Table to copy, as `[schema.]table[:[schema.]catalog_to_table[:column]]`. The
-    /// schema defaults to `catalogdb`. For tables without a `catalogid` column, rows
-    /// are copied if `column` (by default, the primary key) is matched by
-    /// `catalog_to_table`, which defaults to the table's entry in `table_links.txt` or
-    /// else to `catalog_to_<table>`. Can be repeated or comma-separated; tables are
-    /// copied in the order given. Replaces the default list of tables.
-    #[arg(short, long = "table", value_name = "SPEC", value_delimiter = ',')]
-    pub tables: Vec<TableSpec>,
+    /// Write a configuration file with the `catalog` table and all the
+    /// `catalog_to_<name>` and `<name>` tables of the source to FILE (`-` for standard
+    /// output), and exit. Tables that can't be configured automatically are written
+    /// commented out. Only needs `--source`. An existing file is not overwritten.
+    #[arg(long, value_name = "FILE")]
+    pub generate_config: Option<PathBuf>,
 
-    /// Table on operations whose `catalogid` values define the subset.
-    #[arg(
-        long,
-        env = "SDSS_DB_SUBSET_TARGET_TABLE",
-        default_value = DEFAULT_TARGET_TABLE,
-        value_name = "TABLE",
-        value_parser = parse_table_name
-    )]
-    pub target_table: TableName,
+    /// Schema of the catalogue tables, for `--generate-config` [default: catalogdb].
+    #[arg(long, value_name = "SCHEMA")]
+    pub catalog_schema: Option<String>,
+
+    /// Create the tables that don't exist on the destination, with the columns, primary
+    /// key and indexes of the source table, but no foreign keys. The primary key is
+    /// created before the copy and the other indexes after it. Without this option, a
+    /// table missing on the destination is an error.
+    #[arg(long)]
+    pub create_tables: bool,
+
+    /// Run `VACUUM (FREEZE, ANALYZE)` on each table after all the tables are copied.
+    #[arg(long)]
+    pub vacuum: bool,
 
     /// Number of distinct catalogids of the target table in each chunk. Each chunk is
     /// copied and committed on its own, which limits the size of the temporary table
@@ -85,17 +95,17 @@ pub struct Cli {
     )]
     pub chunk_size: u64,
 
-    /// Use text instead of binary `COPY`. Binary is faster but is only used when the
-    /// column types match on both servers; otherwise text is used anyway.
+    /// Use text instead of binary `COPY`.
     #[arg(long)]
     pub text: bool,
 
-    /// `work_mem` for the insert on pipelines (e.g. `1GB`), so that the anti-join with
-    /// the final table can be done in memory. Uses the server default if not set.
+    /// `work_mem` for the insert on the destination (e.g. `1GB`), so that the anti-join
+    /// with the final table can be done in memory. Uses the server default if not set.
     #[arg(long, env = "SDSS_DB_SUBSET_WORK_MEM", value_name = "SIZE")]
     pub work_mem: Option<String>,
 
-    /// Print the SQL that would be run for each table, without copying anything.
+    /// Check the configuration and print the SQL that would be run for each table,
+    /// without copying anything.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
@@ -125,41 +135,38 @@ mod tests {
     }
 
     #[test]
-    fn defaults() {
-        let cli = Cli::try_parse_from(["sdss-db-subset"]).unwrap();
-        assert_eq!(cli.operations_uri, DEFAULT_OPERATIONS_URI);
-        assert_eq!(cli.pipelines_uri, DEFAULT_PIPELINES_URI);
-        assert_eq!(
-            cli.target_table,
-            TableName::new("targetdb", "target")
-        );
-        assert!(cli.tables.is_empty());
-        assert!(!cli.dry_run);
+    fn required() {
+        // The URIs have no defaults (unless set in the environment).
+        if std::env::var_os("SDSS_DB_SUBSET_SOURCE").is_none() {
+            assert!(Cli::try_parse_from(["sdss-db-subset", "c.yaml", "-d", "x"]).is_err());
+        }
+        assert!(Cli::try_parse_from(["sdss-db-subset", "-s", "x", "-d", "y"]).is_err());
+
+        let cli = Cli::try_parse_from(["sdss-db-subset", "c.yaml", "-s", "x", "-d", "y"]).unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("c.yaml")));
+        assert_eq!(cli.source, "x");
+        assert_eq!(cli.destination.as_deref(), Some("y"));
+        assert!(!cli.create_tables && !cli.vacuum && !cli.dry_run);
         assert_eq!(cli.chunk_size, 1_000_000);
     }
 
     #[test]
-    fn tables_are_comma_separated() {
-        let cli = Cli::try_parse_from([
-            "sdss-db-subset",
-            "--table",
-            "catalog,gaia_dr3_source",
-            "-t",
-            "x.y:x.c2y",
-        ])
-        .unwrap();
-        let tables: Vec<_> = cli.tables.iter().map(|t| t.table.clone()).collect();
-        assert_eq!(
-            tables,
-            [
-                TableName::new("catalogdb", "catalog"),
-                TableName::new("catalogdb", "gaia_dr3_source"),
-                TableName::new("x", "y"),
-            ]
-        );
-        assert_eq!(
-            cli.tables[2].catalog_to(),
-            TableName::new("x", "c2y")
+    fn generate_config() {
+        let cli =
+            Cli::try_parse_from(["sdss-db-subset", "-s", "x", "--generate-config", "-"]).unwrap();
+        assert_eq!(cli.generate_config, Some(PathBuf::from("-")));
+        assert_eq!(cli.catalog_schema, None);
+        // No configuration file to read.
+        assert!(
+            Cli::try_parse_from([
+                "sdss-db-subset",
+                "c.yaml",
+                "-s",
+                "x",
+                "--generate-config",
+                "-"
+            ])
+            .is_err()
         );
     }
 }

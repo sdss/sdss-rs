@@ -10,7 +10,7 @@ A collection of Rust tools for [SDSS-VI](https://www.sdss.org), developed togeth
 ## Command-line tools
 
 - [`sdss-db-replication-dashboard`](sdss_db_replication_dashboard/index.html): generates a static HTML page with the status of the logical replication between the SDSS-VI databases. See the [usage instructions](https://github.com/sdss/sdss-rs/tree/main/crates/sdss-db-replication-dashboard).
-- [`sdss-db-subset`](sdss_db_subset/index.html): copies the rows of large catalogue tables that are associated with targets in `targetdb` from the operations database to pipelines. See the [usage instructions](https://github.com/sdss/sdss-rs/tree/main/crates/sdss-db-subset).
+- [`sdss-db-subset`](sdss_db_subset/index.html): copies the rows of large catalogue tables that are associated with a set of targets from a source to a destination database, as defined in a YAML configuration file. See the [usage instructions](https://github.com/sdss/sdss-rs/tree/main/crates/sdss-db-subset).
 
 ## Getting started
 

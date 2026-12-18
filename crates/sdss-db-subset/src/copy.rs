@@ -1,4 +1,4 @@
-//! Streams a table subset from operations to pipelines.
+//! Streams a table subset from the source to the destination.
 
 use std::io::{self, Read};
 use std::time::{Duration, Instant};
@@ -37,8 +37,8 @@ impl std::ops::AddAssign for Stats {
 /// Each chunk is committed on its own, so if a chunk fails the previous ones are kept
 /// and a new run skips their rows when inserting.
 pub fn copy_table(
-    operations: &mut Client,
-    pipelines: &mut Client,
+    source: &mut Client,
+    destination: &mut Client,
     plan: &Plan,
     ranges: &[CatalogidRange],
     work_mem: Option<&str>,
@@ -46,6 +46,7 @@ pub fn copy_table(
     let table = &plan.table;
     let mut total = Stats::default();
     for (i, range) in ranges.iter().enumerate() {
+        crate::interrupt::check()?;
         let label = if ranges.len() > 1 {
             format!(
                 "{table} [chunk {}/{}: {range}]",
@@ -55,28 +56,26 @@ pub fn copy_table(
         } else {
             table.to_string()
         };
-        total += copy_chunk(
-            operations, pipelines, plan, range, work_mem, &label,
-        )
-        .with_context(|| format!("chunk {}/{} ({range})", i + 1, ranges.len()))?;
+        total += copy_chunk(source, destination, plan, range, work_mem, &label)
+            .with_context(|| format!("chunk {}/{} ({range})", i + 1, ranges.len()))?;
     }
     Ok(total)
 }
 
-/// Copies the rows of a table for a range of catalogids, in a single transaction on
-/// pipelines: streams them with `COPY` into a temporary table, then inserts the rows
-/// that are not already in the final table. Nothing is changed on pipelines if any step
-/// fails.
+/// Copies the rows of a table for a range of catalogids, in a single transaction on the
+/// destination: streams them with `COPY` into a temporary table, then inserts the rows
+/// that are not already in the final table. Nothing is changed on the destination if any
+/// step fails.
 fn copy_chunk(
-    operations: &mut Client,
-    pipelines: &mut Client,
+    source: &mut Client,
+    destination: &mut Client,
     plan: &Plan,
     range: &CatalogidRange,
     work_mem: Option<&str>,
     label: &str,
 ) -> anyhow::Result<Stats> {
     let start = Instant::now();
-    let mut tx = pipelines.transaction()?;
+    let mut tx = destination.transaction()?;
 
     if let Some(work_mem) = work_mem {
         tx.batch_execute(&format!(
@@ -87,25 +86,25 @@ fn copy_chunk(
     }
 
     let sql = plan.create_staging_sql();
-    log::debug!("pipelines: {sql}");
+    log::debug!("destination: {sql}");
     tx.batch_execute(&sql)
         .context("failed to create the temporary table")?;
 
     let copy_out = plan.copy_out_sql(range);
     let copy_in = plan.copy_in_sql();
-    log::debug!("operations: {copy_out}");
-    log::debug!("pipelines: {copy_in}");
-    let reader = operations
+    log::debug!("source: {copy_out}");
+    log::debug!("destination: {copy_in}");
+    let reader = source
         .copy_out(&copy_out)
-        .context("failed to start COPY on operations")?;
+        .context("failed to start COPY on the source")?;
     let mut reader = Progress::new(reader, label.to_owned());
     let mut writer = tx
         .copy_in(&copy_in)
-        .context("failed to start COPY on pipelines")?;
+        .context("failed to start COPY on the destination")?;
     io::copy(&mut reader, &mut writer).context("failed to stream the rows")?;
     let copied = writer
         .finish()
-        .context("failed to finish COPY on pipelines")?;
+        .context("failed to finish COPY on the destination")?;
     let bytes = reader.bytes;
     log::info!(
         "{label}: copied {} rows ({}) in {}.",
@@ -122,7 +121,7 @@ fn copy_chunk(
             .context("failed to analyze the temporary table")?;
 
         let sql = plan.insert_sql();
-        log::debug!("pipelines: {sql}");
+        log::debug!("destination: {sql}");
         let insert_start = Instant::now();
         let inserted = tx
             .execute(&sql, &[])
@@ -169,6 +168,9 @@ impl<R> Progress<R> {
 
 impl<R: Read> Read for Progress<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if crate::interrupt::is_interrupted() {
+            return Err(io::Error::other("interrupted"));
+        }
         let n = self.inner.read(buf)?;
         self.bytes += n as u64;
         if self.last_log.elapsed() >= PROGRESS_INTERVAL {

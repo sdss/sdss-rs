@@ -8,7 +8,7 @@ A collection of Rust-based tools for SDSS-VI, organised as a single Cargo worksp
 | ------------------------------------------------------------------------ | ------- | ---------------------------------------------------- |
 | [`sdss-db`](crates/sdss-db/)                                             | library | General PostgreSQL tools for the SDSS databases.     |
 | [`sdss-db-replication-dashboard`](crates/sdss-db-replication-dashboard/) | binary  | Monitor the status of SDSS-VI database replication.  |
-| [`sdss-db-subset`](crates/sdss-db-subset/)                               | binary  | Copy the targetdb subset of catalogue tables to pipelines. |
+| [`sdss-db-subset`](crates/sdss-db-subset/)                               | binary  | Copy the subset of catalogue tables associated with a set of targets between databases. |
 | [`sdss-knn`](crates/sdss-knn/)                                           | library | Nearest-neighbour and radius matching of sky coordinates. |
 
 Each crate has its own `README.md` with specific instructions. The API documentation is published at <https://sdss.github.io/sdss-rs/> on every push to `main`.
