@@ -31,6 +31,7 @@ sdss-db-subset --generate-config config.yaml -s ...  # write a configuration fro
 | `-c`, `--chunk-size` (catalogids per chunk; `0` for none) | `SDSS_DB_SUBSET_CHUNK_SIZE` | `1000000` |
 | `--text` (use text instead of binary `COPY`) | | off |
 | `--work-mem` (for the insert on the destination) | `SDSS_DB_SUBSET_WORK_MEM` | server default |
+| `--source-workers` (parallel workers per query on the source; see [Performance](#performance)) | `SDSS_DB_SUBSET_SOURCE_WORKERS` | server default |
 | `-n`, `--dry-run` | | off |
 | `--connect-timeout` (s) | `SDSS_DB_SUBSET_CONNECT_TIMEOUT` | `10` |
 | `--debug` (also logs the SQL, the catalogid range of each chunk and the time of each step; `-v` and `--verbose` are aliases) | | off |
@@ -108,3 +109,7 @@ With `--create-tables`, tables missing on the destination are created with the c
 Autovacuum is disabled on the destination tables (and their TOAST tables) before the copy, and restored to its original setting at the end, also when the copy fails. With `--vacuum`, each table is vacuumed with `VACUUM (FREEZE, ANALYZE)` after all the tables are copied and before autovacuum is restored.
 
 Ctrl-C (or `SIGTERM`) stops the copy at the next check, rolls back the current chunk and restores autovacuum. A statement running on a server, like the insert of a chunk, finishes first. A second Ctrl-C exits immediately and prints the statements that restore autovacuum.
+
+### Performance
+
+The time of a chunk is usually spent reading its rows on the source. For each catalogid of the chunk in the target table, the row of the table is looked up by index; if the table is large and not ordered by `catalogid`, each row is a random read from disk, and the speed is set by the number of reads in flight rather than by the bandwidth. PostgreSQL runs each query with a few parallel workers (by default at most 2, or `max_parallel_workers_per_gather`), each with one read in flight. `--source-workers N` raises that limit to `N` for the queries of the source, and lowers `min_parallel_index_scan_size` so that the planner actually uses more workers for a chunk (about 9 for chunks of 1,000,000 catalogids; larger chunks can use more). The total number of workers is limited by `max_parallel_workers` on the server, so they are shared with its other queries.

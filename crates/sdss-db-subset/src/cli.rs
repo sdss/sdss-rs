@@ -104,6 +104,16 @@ pub struct Cli {
     #[arg(long, env = "SDSS_DB_SUBSET_WORK_MEM", value_name = "SIZE")]
     pub work_mem: Option<String>,
 
+    /// Maximum parallel workers for each query on the source
+    /// (`max_parallel_workers_per_gather`). Also lowers `min_parallel_index_scan_size`,
+    /// so that the planner uses more than the few workers it would choose from the size
+    /// of a chunk's index range: about 9 for chunks of 1,000,000 catalogids. More workers
+    /// keep more reads in flight, which speeds up chunks whose rows have to be read from
+    /// disk. The total is limited by `max_parallel_workers` on the server. Uses the server
+    /// defaults if not set.
+    #[arg(long, env = "SDSS_DB_SUBSET_SOURCE_WORKERS", value_name = "N")]
+    pub source_workers: Option<u32>,
+
     /// Check the configuration and print the SQL that would be run for each table,
     /// without copying anything.
     #[arg(short = 'n', long)]

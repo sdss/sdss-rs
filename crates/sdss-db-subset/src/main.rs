@@ -84,7 +84,7 @@ fn main() -> anyhow::Result<()> {
 
     let destination = Server::new("destination", destination, connect_timeout)?;
     log::info!("Copying from the {source} to the {destination}.");
-    let mut clients = Clients::connect(&source, &destination)?;
+    let mut clients = Clients::connect(&source, &destination, cli.source_workers)?;
 
     log::info!(
         "Checking the {} table(s) in {}.",
@@ -177,7 +177,7 @@ fn run(
                 failed.push(format!("{table} (copy)"));
                 // A failure in the middle of a COPY can leave a connection in an
                 // unusable state, so start the next table with new ones.
-                clients = Clients::connect(source, destination)?;
+                clients = Clients::connect(source, destination, cli.source_workers)?;
             }
         }
     }
@@ -210,7 +210,7 @@ fn run(
                     plan.table
                 );
                 failed.push(format!("{} (index)", plan.table));
-                clients = Clients::connect(source, destination)?;
+                clients = Clients::connect(source, destination, cli.source_workers)?;
             }
         }
         log::info!(
@@ -238,7 +238,7 @@ fn run(
                 Err(err) => {
                     log::error!("{}: failed to vacuum: {err}", plan.table);
                     failed.push(format!("{} (vacuum)", plan.table));
-                    clients = Clients::connect(source, destination)?;
+                    clients = Clients::connect(source, destination, cli.source_workers)?;
                 }
             }
         }
@@ -323,12 +323,38 @@ struct Clients {
 }
 
 impl Clients {
-    fn connect(source: &Server, destination: &Server) -> anyhow::Result<Self> {
+    /// Connects to both servers. `source_workers` sets the parallel workers of the
+    /// queries on the source (see [`source_settings_sql`]).
+    fn connect(
+        source: &Server,
+        destination: &Server,
+        source_workers: Option<u32>,
+    ) -> anyhow::Result<Self> {
+        let mut source_client = source.connect()?;
+        if let Some(workers) = source_workers {
+            let sql = source_settings_sql(workers);
+            log::debug!("source: {sql}");
+            source_client
+                .batch_execute(&sql)
+                .context("failed to set the parallel workers on the source")?;
+        }
         Ok(Self {
-            source: source.connect()?,
+            source: source_client,
             destination: destination.connect()?,
         })
     }
+}
+
+/// Session settings for up to `workers` parallel workers per query on the source. The
+/// planner chooses the number of workers of a parallel index scan from the size of the
+/// index range, about 4 or 5 for a chunk of 1,000,000 catalogids whatever
+/// `max_parallel_workers_per_gather` is, so `min_parallel_index_scan_size` is lowered to
+/// one page too.
+fn source_settings_sql(workers: u32) -> String {
+    format!(
+        "SET max_parallel_workers_per_gather = {workers}; \
+         SET min_parallel_index_scan_size = '8kB'"
+    )
 }
 
 /// Prints the statements that would be run for a table, for the first chunk.
@@ -368,4 +394,17 @@ fn print_plan(plan: &Plan, ranges: &[CatalogidRange]) {
         }
     }
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_settings() {
+        assert_eq!(
+            source_settings_sql(9),
+            "SET max_parallel_workers_per_gather = 9; SET min_parallel_index_scan_size = '8kB'"
+        );
+    }
 }
