@@ -9,9 +9,6 @@ use sdss_db::postgres::Client;
 use crate::chunks::CatalogidRange;
 use crate::plan::Plan;
 
-/// How often the progress of a copy is logged.
-const PROGRESS_INTERVAL: Duration = Duration::from_secs(60);
-
 /// Outcome of copying one table or chunk.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Stats {
@@ -19,7 +16,11 @@ pub struct Stats {
     pub copied: u64,
     /// Rows inserted into the final table: those not already there.
     pub inserted: u64,
+    /// Bytes streamed from the source.
     pub bytes: u64,
+    /// Time spent streaming the rows from the source to the temporary table.
+    pub streamed: Duration,
+    /// Total time, including the insert into the final table.
     pub elapsed: Duration,
 }
 
@@ -28,6 +29,7 @@ impl std::ops::AddAssign for Stats {
         self.copied += other.copied;
         self.inserted += other.inserted;
         self.bytes += other.bytes;
+        self.streamed += other.streamed;
         self.elapsed += other.elapsed;
     }
 }
@@ -65,10 +67,20 @@ pub fn copy_table(
 }
 
 impl Stats {
-    /// A one-line summary, e.g. `1,000 rows, 800 new (1.2 MB in 3.4 s)`.
+    /// A one-line summary, e.g.
+    /// `1,000 rows, 800 new (1.2 MB streamed at 400 kB/s, 3.4 s in total)`.
     pub fn summary(&self) -> String {
+        let streamed = self.streamed.as_secs_f64();
+        let rate = if streamed > 0.0 {
+            format!(
+                " at {}/s",
+                sdss_db::fmt::bytes(self.bytes as f64 / streamed)
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "{} rows, {} new ({} in {})",
+            "{} rows, {} new ({} streamed{rate}, {} in total)",
             sdss_db::fmt::thousands(self.copied as i64),
             sdss_db::fmt::thousands(self.inserted as i64),
             sdss_db::fmt::bytes(self.bytes as f64),
@@ -109,10 +121,11 @@ fn copy_chunk(
     let copy_in = plan.copy_in_sql();
     log::debug!("source: {copy_out}");
     log::debug!("destination: {copy_in}");
+    let stream_start = Instant::now();
     let reader = source
         .copy_out(&copy_out)
         .context("failed to start COPY on the source")?;
-    let mut reader = Progress::new(reader, label.to_owned());
+    let mut reader = Counter::new(reader);
     let mut writer = tx
         .copy_in(&copy_in)
         .context("failed to start COPY on the destination")?;
@@ -121,6 +134,7 @@ fn copy_chunk(
         .finish()
         .context("failed to finish COPY on the destination")?;
     let bytes = reader.bytes;
+    let streamed = stream_start.elapsed();
     log::debug!(
         "{label}: copied {} rows ({}) in {}.",
         sdss_db::fmt::thousands(copied as i64),
@@ -157,50 +171,30 @@ fn copy_chunk(
         copied,
         inserted,
         bytes,
+        streamed,
         elapsed: start.elapsed(),
     })
 }
 
-/// Counts the bytes read and logs the progress periodically.
-struct Progress<R> {
+/// Counts the bytes read, and stops the stream if the copy is interrupted.
+struct Counter<R> {
     inner: R,
-    label: String,
     bytes: u64,
-    start: Instant,
-    last_log: Instant,
 }
 
-impl<R> Progress<R> {
-    fn new(inner: R, label: String) -> Self {
-        let now = Instant::now();
-        Self {
-            inner,
-            label,
-            bytes: 0,
-            start: now,
-            last_log: now,
-        }
+impl<R> Counter<R> {
+    fn new(inner: R) -> Self {
+        Self { inner, bytes: 0 }
     }
 }
 
-impl<R: Read> Read for Progress<R> {
+impl<R: Read> Read for Counter<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if crate::interrupt::is_interrupted() {
             return Err(io::Error::other("interrupted"));
         }
         let n = self.inner.read(buf)?;
         self.bytes += n as u64;
-        if self.last_log.elapsed() >= PROGRESS_INTERVAL {
-            self.last_log = Instant::now();
-            let elapsed = self.start.elapsed().as_secs_f64();
-            log::info!(
-                "{}: {} streamed in {} ({}/s).",
-                self.label,
-                sdss_db::fmt::bytes(self.bytes as f64),
-                sdss_db::fmt::seconds(elapsed),
-                sdss_db::fmt::bytes(self.bytes as f64 / elapsed)
-            );
-        }
         Ok(n)
     }
 }
@@ -215,14 +209,29 @@ mod tests {
             copied: 1_234_567,
             inserted: 1_000,
             bytes: 2_000_000,
+            streamed: Duration::from_secs(4),
             elapsed: Duration::from_secs(5),
         };
         assert_eq!(
             stats.summary(),
             format!(
-                "1,234,567 rows, 1,000 new ({} in {})",
+                "1,234,567 rows, 1,000 new ({} streamed at {}/s, {} in total)",
                 sdss_db::fmt::bytes(2e6),
+                sdss_db::fmt::bytes(5e5),
                 sdss_db::fmt::seconds(5.0)
+            )
+        );
+    }
+
+    #[test]
+    fn summary_nothing_streamed() {
+        let stats = Stats::default();
+        assert_eq!(
+            stats.summary(),
+            format!(
+                "0 rows, 0 new ({} streamed, {} in total)",
+                sdss_db::fmt::bytes(0.0),
+                sdss_db::fmt::seconds(0.0)
             )
         );
     }
