@@ -63,7 +63,7 @@ Table names must include the schema. Each table has one of three modes:
 
 - `all`: all the rows of the table, except those that already exist on the destination. Use it for tables that are needed whole, like small lookup tables. The rows are copied in a single chunk, in one transaction, whatever `--chunk-size` is.
 
-- `catalogid`: rows whose `catalogid` is in the `target` table (`targetdb.target` by default). Both tables must have a `catalogid` column.
+- `catalogid`: rows whose `catalogid` is in the `target` table (`targetdb.target` by default, or the `target` key of the table, e.g. `target: sandbox.new_targets`). Both tables must have a `catalogid` column. The target table is only read on the source.
 - `join`: rows whose `left` column matches the `right` column of a row in the subset of the `join` table. The `join` table must be defined earlier in the file, and its own subset is used. For example, `gaia_dr3_source` above is subset by the rows of `catalog_to_gaia_dr3_source` whose `catalogid` is in `targetdb.target`. Joins can be chained, and a table can join with an `all` table (then it is copied in a single chunk too). If only one of `left` and `right` is given, the other has the same name. If neither is given, the join table must be the `catalog_to_<table>` table of the table, and the primary key of the table is used for both.
 
 `key` optionally gives the columns used to skip rows that already exist on the destination. By default the primary key is used (on the destination, else on the source), or for `catalog_to_<name>` tables without one, `catalogid` and the column named like the primary key of `<name>` (e.g. `catalogid, source_id`). Tables without a primary key, like `gaia_dr3_xp_params`, need a `key`.
@@ -106,9 +106,61 @@ The progress is logged as `[i/N] table` for the i-th of the N tables: one line p
 
 With `--progress FILE`, a line is appended to `FILE` (created if it doesn't exist) for each chunk committed on the destination, with the table, the catalogid range of the chunk, and the rows copied and inserted. Later runs with the same file skip the chunks listed in it without reading anything from the source, and the tables whose chunks are all listed. A run that was stopped or failed can then be resumed by running the same command again.
 
-A chunk is skipped only if its table and catalogid range are exactly the same as in the file. The ranges are recomputed in each run, so if `--chunk-size` or the target table change, they no longer match and all the chunks are copied again (safely, since existing rows are not inserted twice). The file doesn't record the configuration of the tables: after changing the subset of a table, remove its lines from the file (or use a new file). If a run stops between the commit of a chunk and the writing of its line, the chunk is copied again in the next run.
+A chunk is skipped only if its table and catalogid range are exactly the same as in the file. The ranges are recomputed in each run, so if `--chunk-size` changes, they no longer match and all the chunks are copied again (safely, since existing rows are not inserted twice). If catalogids are added to the target table, the chunks from the first one that contains them onward usually change and are copied again, but the last chunk, which is open-ended, keeps its range if it doesn't grow beyond `--chunk-size`, and is skipped even if it has new catalogids. Don't reuse a progress file after the target table changes; to copy the rows of new targets, see [Incremental updates](#incremental-updates). The file doesn't record the configuration of the tables: after changing the subset of a table, remove its lines from the file (or use a new file). If a run stops between the commit of a chunk and the writing of its line, the chunk is copied again in the next run.
 
 To resume a run that didn't use `--progress`, list the tables already copied with `--skip` (e.g. `--skip catalogdb.catalog,catalogdb.catalog_to_allwise`). Skipped tables are still checked and can be joined with, so they don't need to be removed from the configuration (which would break the tables that join with them), but they are otherwise left untouched on the destination: they are not copied, vacuumed or indexed, and their autovacuum setting is not changed.
+
+### Incremental updates
+
+To bring a destination up to date after a small number of catalogids have been added to the target table, copy only the rows of the new catalogids: list them in a table on the source (a delta table) and use it as the `target` of the `catalogid` tables. Rerunning the full configuration would also work (existing rows are not inserted twice), but it reads the rows of all the targets on the source again, which is where most of the time goes, and `--progress` doesn't help (see [Resuming](#resuming)).
+
+1. Keep a table on the source, in a schema you can write to, with the catalogids already copied. Create it once, after the initial copy finishes without errors. If the configuration includes `catalogdb.catalog`, its catalogids on the destination are those copied:
+
+   ```console
+   psql $SOURCE -c "CREATE TABLE sandbox.subset_synced (catalogid bigint PRIMARY KEY)"
+   psql $DESTINATION -c "\copy (SELECT catalogid FROM catalogdb.catalog) TO 'synced.csv'"
+   psql $SOURCE -c "\copy sandbox.subset_synced FROM 'synced.csv'"
+   ```
+
+2. Before each update, create the delta table with the catalogids of the target table not copied yet. The primary key and `ANALYZE` let the planner use the indexes on `catalogid`:
+
+   ```sql
+   DROP TABLE IF EXISTS sandbox.subset_delta;
+   CREATE TABLE sandbox.subset_delta AS
+       SELECT DISTINCT catalogid FROM targetdb.target WHERE catalogid IS NOT NULL
+       EXCEPT SELECT catalogid FROM sandbox.subset_synced;
+   ALTER TABLE sandbox.subset_delta ADD PRIMARY KEY (catalogid);
+   ANALYZE sandbox.subset_delta;
+   ```
+
+3. Use a copy of the configuration in which every table in `catalogid` mode has `target: sandbox.subset_delta`. The tables in `join` mode don't change, since they use the subset of their join table:
+
+   ```yaml
+   tables:
+     - table: catalogdb.catalog_to_gaia_dr3_source
+       mode: catalogid
+       target: sandbox.subset_delta
+     - table: catalogdb.gaia_dr3_source
+       mode: join
+       join: catalogdb.catalog_to_gaia_dr3_source
+   ```
+
+4. Run the copy with the new configuration and, if it finishes without errors, add the delta to the catalogids copied:
+
+   ```sql
+   INSERT INTO sandbox.subset_synced SELECT catalogid FROM sandbox.subset_delta;
+   ```
+
+   If it fails, run it again with the same delta table (and the same progress file, if one was used). Targets added to the target table while the copy runs are in the next delta.
+
+Recommended settings for these runs:
+
+- Keep the default `--chunk-size`: a delta smaller than the chunk size is copied in a single chunk.
+- Don't use the progress file of the initial copy. `--progress` is not needed for a small delta; if used, use a new file for each delta.
+- Use `--skip` for the tables in `all` mode that haven't changed (e.g. `catalogdb.version`), since they are read whole in every run. Tables like `sdss_id_flat` and `sdss_id_to_catalog` may have new rows for the new targets.
+- Don't use `--vacuum`: `VACUUM (FREEZE, ANALYZE)` of the large tables takes much longer than copying a small delta, and autovacuum is restored at the end of the run.
+
+The update only inserts the rows that are missing on the destination: rows of targets already copied that changed on the source are not updated, and rows of targets removed from the target table are not deleted.
 
 ### Creating tables
 
