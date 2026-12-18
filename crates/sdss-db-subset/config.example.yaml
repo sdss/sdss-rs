@@ -21,12 +21,12 @@
 tables:
   - table: catalogdb.version
     mode: all
+  - table: catalogdb.sdss_id_flat
+    mode: all
+  - table: catalogdb.sdss_id_to_catalog
+    mode: all
 
   - table: catalogdb.catalog
-    mode: catalogid
-  - table: catalogdb.sdss_id_flat
-    mode: catalogid
-  - table: catalogdb.sdss_id_to_catalog
     mode: catalogid
 
   - table: catalogdb.catalog_to_allwise

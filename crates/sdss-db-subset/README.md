@@ -69,8 +69,8 @@ Table names must include the schema. Each table has one of three modes:
 
 `--generate-config FILE` writes a configuration with the tables of the source (only `--source` is needed) and exits, without copying anything. An existing file is not overwritten. It includes:
 
-- The `version` table of the catalogue schema, if it exists, in `all` mode.
-- `catalog`, `sdss_id_flat` and `sdss_id_to_catalog` (the last two if they exist), and every `catalog_to_<name>` table of the catalogue schema (`--catalog-schema`, `catalogdb` by default), in `catalogid` mode. A `catalog_to_<name>` table without a primary key gets `key: [catalogid, target_id]` if it has a `target_id` column and the default key can't be used.
+- The `version`, `sdss_id_flat` and `sdss_id_to_catalog` tables of the catalogue schema, if they exist, in `all` mode.
+- `catalog` and every `catalog_to_<name>` table of the catalogue schema (`--catalog-schema`, `catalogdb` by default), in `catalogid` mode. A `catalog_to_<name>` table without a primary key gets `key: [catalogid, target_id]` if it has a `target_id` column and the default key can't be used.
 - Every `<name>` table that has a `catalog_to_<name>` table, in `join` mode with it. The primary key of `<name>` is matched with the column of the same name in `catalog_to_<name>` (the default, so `left` and `right` are omitted), or else with its `target_id` column.
 
 Tables that can't be configured automatically (for example, a `<name>` table without a single-column primary key) are written commented out, with the reason. Review the file before using it: remove the tables that don't need to be copied, and add the ones to copy whole with `mode: all`.
