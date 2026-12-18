@@ -3,7 +3,7 @@
 General PostgreSQL tools for the SDSS databases, shared by the tools in this workspace. Built on the synchronous [`postgres`](https://docs.rs/postgres) crate, which it re-exports.
 
 | Item | What it does |
-|---|---|
+| --- | --- |
 | `Server` | Parses a libpq-style URI (`postgresql://user@host:port/db` or `host=... dbname=...`) and connects. Fills in a missing user from `$PGUSER`/`$USER` and a missing password from `.pgpass`. Uses TLS if the server offers it, without verifying the certificate (like libpq's `prefer`). |
 | `pgpass` | Looks up passwords in `$PGPASSFILE` or `~/.pgpass`, following the libpq rules. |
 | `count` | Exact (`count(*)`) and estimated (`pg_class.reltuples`) row counts. Exact counts can fall back to the estimate after a timeout. |

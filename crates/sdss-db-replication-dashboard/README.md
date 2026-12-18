@@ -21,7 +21,7 @@ sdss-db-replication-dashboard --output-dir /var/www/replication
 This writes `index.html` to the output directory. The file is replaced atomically, so it is safe to run from cron while a web server serves the directory.
 
 | Option | Environment variable | Default |
-|---|---|---|
+| --- | --- | --- |
 | `--operations-uri` | `REPLICATION_DASHBOARD_OPERATIONS_URI` | `postgresql://sdss_user@operations.sdss.org:5432/sdss6db` |
 | `--pipelines-uri` | `REPLICATION_DASHBOARD_PIPELINES_URI` | `postgresql://sdss_user@pipelines.sdss.org:5432/sdss6db` |
 | `--apo-uri` | `REPLICATION_DASHBOARD_APO_URI` | none (APO flows are not queried) |

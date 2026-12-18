@@ -20,7 +20,7 @@ sdss-db-subset --generate-config config.yaml -s ...  # write a configuration fro
 ```
 
 | Option | Environment variable | Default |
-|---|---|---|
+| --- | --- | --- |
 | `CONFIG` (positional: the configuration file) | | required |
 | `-s`, `--source` (URI of the database rows are read from) | `SDSS_DB_SUBSET_SOURCE` | required |
 | `-d`, `--destination` (URI of the database rows are inserted into) | `SDSS_DB_SUBSET_DESTINATION` | required |
