@@ -93,7 +93,7 @@ The catalogids of each target table are split into chunks of `--chunk-size` dist
 1. The subset is streamed with `COPY (SELECT ...) TO STDOUT` on the source into `COPY ... FROM STDIN` on the destination, into a temporary table (`ON COMMIT DROP`).
 2. The temporary table is analysed and its rows are inserted into the final table with `WHERE NOT EXISTS` on the key and `ON CONFLICT DO NOTHING`.
 
-The catalogid range is applied both to the target table and to the `catalogid` column it is matched with, so the indexes on that column can be used.
+The catalogid range is applied both to the target table and to the `catalogid` column it is matched with, so the indexes on that column can be used. In `catalogid` mode, if `catalogid` is part of the key, the range is also applied when looking up the existing rows, so the insert reads only the rows of the final table in the range (through an index on `catalogid`) instead of the whole table.
 
 If a chunk fails, nothing is changed for that chunk, but earlier chunks stay committed; rerunning skips their rows when inserting (they are still streamed again). The remaining chunks of that table are skipped, the other tables are still copied, and the command exits with an error at the end.
 

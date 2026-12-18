@@ -179,8 +179,14 @@ impl Plan {
     /// Inserts the rows of the temporary table that are not in the final table, by
     /// key. `ON CONFLICT DO NOTHING` also skips rows duplicated in the temporary table
     /// and rows inserted concurrently.
-    pub fn insert_sql(&self) -> String {
-        let key_match = self
+    ///
+    /// In catalogid mode, if `catalogid` is part of the key, the rows of the chunk are
+    /// all in `range`, so only the rows of the final table in `range` can match them.
+    /// The range is then added to the lookup, so that it reads only those rows through
+    /// an index on `catalogid` instead of the whole final table, which grows with each
+    /// chunk.
+    pub fn insert_sql(&self, range: &CatalogidRange) -> String {
+        let mut key_match = self
             .key
             .iter()
             .map(|k| {
@@ -189,6 +195,12 @@ impl Plan {
             })
             .collect::<Vec<_>>()
             .join(" AND ");
+        if matches!(self.subset, Subset::Catalogid { .. })
+            && self.key.iter().any(|k| k == "catalogid")
+            && let Some(in_range) = range.condition("f.catalogid")
+        {
+            key_match.push_str(&format!(" AND {in_range}"));
+        }
         format!(
             "INSERT INTO {table} ({columns}) SELECT {s_columns} FROM {STAGING} AS s \
              WHERE NOT EXISTS (SELECT 1 FROM {table} AS f WHERE {key_match}) \
@@ -543,7 +555,10 @@ impl Checker<'_> {
                 "the temporary table can't be created",
             ),
             (
-                format!("EXPLAIN {}", plan.insert_sql()),
+                format!(
+                    "EXPLAIN {}",
+                    plan.insert_sql(&CatalogidRange::ALL)
+                ),
                 "the insert fails",
             ),
         ] {
@@ -712,12 +727,50 @@ mod tests {
         let mut plan = plan(target());
         plan.key = vec!["catalogid".into(), "version_id".into()];
         assert_eq!(
-            plan.insert_sql(),
+            plan.insert_sql(&CatalogidRange::ALL),
             "INSERT INTO \"catalogdb\".\"gaia_dr3_source\" (\"source_id\", \"ra\") \
              SELECT s.\"source_id\", s.\"ra\" FROM sdss_db_subset_staging AS s \
              WHERE NOT EXISTS (SELECT 1 FROM \"catalogdb\".\"gaia_dr3_source\" AS f \
              WHERE f.\"catalogid\" = s.\"catalogid\" AND f.\"version_id\" = s.\"version_id\") \
              ON CONFLICT DO NOTHING"
         );
+    }
+
+    #[test]
+    fn insert_limits_the_lookup_to_the_range() {
+        let range = CatalogidRange {
+            start: Some(10),
+            end: Some(20),
+        };
+        let mut plan = plan(target());
+        plan.key = vec!["catalogid".into()];
+        assert_eq!(
+            plan.insert_sql(&range),
+            "INSERT INTO \"catalogdb\".\"gaia_dr3_source\" (\"source_id\", \"ra\") \
+             SELECT s.\"source_id\", s.\"ra\" FROM sdss_db_subset_staging AS s \
+             WHERE NOT EXISTS (SELECT 1 FROM \"catalogdb\".\"gaia_dr3_source\" AS f \
+             WHERE f.\"catalogid\" = s.\"catalogid\" \
+             AND f.catalogid >= 10 AND f.catalogid < 20) \
+             ON CONFLICT DO NOTHING"
+        );
+        // An open-ended range.
+        let open = CatalogidRange {
+            start: Some(10),
+            end: None,
+        };
+        assert!(
+            plan.insert_sql(&open)
+                .contains("WHERE f.\"catalogid\" = s.\"catalogid\" AND f.catalogid >= 10)")
+        );
+
+        // Without catalogid in the key, rows outside the range could match.
+        plan.key = vec!["source_id".into()];
+        assert!(!plan.insert_sql(&range).contains("f.catalogid >="));
+
+        // In join mode, the rows of the chunk can have catalogids outside the range.
+        let mut joined = plan.clone();
+        joined.subset = catalog_to();
+        joined.key = vec!["catalogid".into(), "source_id".into()];
+        assert!(!joined.insert_sql(&range).contains("f.catalogid >="));
     }
 }

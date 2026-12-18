@@ -137,7 +137,7 @@ fn copy_chunk(
         tx.batch_execute(&sql)
             .context("failed to analyze the temporary table")?;
 
-        let sql = plan.insert_sql();
+        let sql = plan.insert_sql(range);
         log::debug!("destination: {sql}");
         let insert_start = Instant::now();
         let inserted = tx

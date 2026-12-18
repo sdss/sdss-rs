@@ -360,7 +360,7 @@ fn print_plan(plan: &Plan, ranges: &[CatalogidRange]) {
     println!("{};", plan.create_staging_sql());
     println!("{};", plan.copy_in_sql());
     println!("{};", plan.analyze_staging_sql());
-    println!("{};", plan.insert_sql());
+    println!("{};", plan.insert_sql(&first));
     if let Some(ddl) = plan.create.as_ref().filter(|ddl| !ddl.indexes.is_empty()) {
         println!("-- on the destination, after copying all the tables:");
         for sql in &ddl.indexes {
