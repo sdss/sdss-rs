@@ -97,7 +97,7 @@ The catalogid range is applied both to the target table and to the `catalogid` c
 
 If a chunk fails, nothing is changed for that chunk, but earlier chunks stay committed; rerunning skips their rows when inserting (they are still streamed again). The remaining chunks of that table are skipped, the other tables are still copied, and the command exits with an error at the end.
 
-The progress is logged as `[i/N] table` for the i-th of the N tables: one line when each chunk completes with the rows copied, how many were new, the size and rate of the stream, and the total time of the chunk, and a summary when the table is done. With `--debug`, the catalogid range of each chunk, the time of the copy and of the insert, and the SQL statements are logged too. Log messages go to standard error, so standard output only has the SQL of `--dry-run` and the configuration of `--generate-config -`.
+The progress is logged as `[i/N] table` for the i-th of the N tables: one line per chunk with the rows copied, how many were new, and the size and time of the chunk, a line every minute while a chunk is streamed, and a summary when the table is done. With `--debug`, the catalogid range of each chunk, the time of the copy and of the insert, and the SQL statements are logged too. Log messages go to standard error, so standard output only has the SQL of `--dry-run` and the configuration of `--generate-config -`.
 
 ### Creating tables
 
