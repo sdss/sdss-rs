@@ -44,16 +44,29 @@ impl Subset {
         }
     }
 
-    /// Condition selecting the rows of the table aliased `alias` for the catalogids in
-    /// `range`, or `None` to select all the rows. `depth` numbers the aliases of the join
-    /// tables.
+    /// The joins and the condition that select the rows of the table aliased `alias`
+    /// for the catalogids in `range`: `JOIN` clauses to append to its `FROM` (empty if
+    /// none) and the `WHERE` condition, or `None` to select all the rows. `depth` numbers
+    /// the aliases of the join tables.
+    ///
+    /// The join tables are joined to the table, rather than matched with `IN`, so that
+    /// the lookups of the rows of the table run in the parallel workers. With `IN`,
+    /// PostgreSQL removes the duplicate values of the join column above the `Gather`, and
+    /// then looks up the rows of the table in a single process. A row of the table that
+    /// matches several rows of the join tables is then selected once for each, and the
+    /// duplicates are removed when inserting (see [`Plan::insert_sql`]).
     ///
     /// The range is applied both to the target table and to the `catalogid` column that
     /// is matched with it, so that indexes on the latter can be used. Without a target
     /// table the range is always [`CatalogidRange::ALL`].
-    fn condition(&self, alias: &str, range: &CatalogidRange, depth: usize) -> Option<String> {
-        Some(match self {
-            Self::All => return None,
+    fn joins_and_condition(
+        &self,
+        alias: &str,
+        range: &CatalogidRange,
+        depth: usize,
+    ) -> (String, Option<String>) {
+        match self {
+            Self::All => (String::new(), None),
             Self::Catalogid { target } => {
                 let mut catalogids = format!("SELECT t.catalogid FROM {} AS t", target.quoted());
                 if let Some(condition) = range.condition("t.catalogid") {
@@ -63,7 +76,7 @@ impl Subset {
                 if let Some(in_range) = range.condition(&format!("{alias}.catalogid")) {
                     condition.push_str(&format!(" AND {in_range}"));
                 }
-                condition
+                (String::new(), Some(condition))
             }
             Self::Join {
                 join,
@@ -72,17 +85,16 @@ impl Subset {
                 parent,
             } => {
                 let j = format!("j{depth}");
-                let mut values = format!(
-                    "SELECT {j}.{} FROM {} AS {j}",
-                    quote_ident(right),
-                    join.quoted()
+                let (joins, condition) = parent.joins_and_condition(&j, range, depth + 1);
+                let joins = format!(
+                    " JOIN {} AS {j} ON {alias}.{} = {j}.{}{joins}",
+                    join.quoted(),
+                    quote_ident(left),
+                    quote_ident(right)
                 );
-                if let Some(condition) = parent.condition(&j, range, depth + 1) {
-                    values.push_str(&format!(" WHERE {condition}"));
-                }
-                format!("{alias}.{} IN ({values})", quote_ident(left))
+                (joins, condition)
             }
-        })
+        }
     }
 }
 
@@ -132,12 +144,13 @@ impl Plan {
 
     /// Query that selects the subset on the source, for the catalogids in `range`.
     pub fn select_sql(&self, range: &CatalogidRange) -> String {
+        let (joins, condition) = self.subset.joins_and_condition("s", range, 1);
         let mut sql = format!(
-            "SELECT {} FROM {} AS s",
+            "SELECT {} FROM {} AS s{joins}",
             self.column_list(Some("s")),
             self.table.quoted(),
         );
-        if let Some(condition) = self.subset.condition("s", range, 1) {
+        if let Some(condition) = condition {
             sql.push_str(&format!(" WHERE {condition}"));
         }
         sql
@@ -178,7 +191,12 @@ impl Plan {
 
     /// Inserts the rows of the temporary table that are not in the final table, by
     /// key. `ON CONFLICT DO NOTHING` also skips rows duplicated in the temporary table
-    /// and rows inserted concurrently.
+    /// and rows inserted concurrently, if the final table has a unique constraint on
+    /// them.
+    ///
+    /// In join mode, a row can be in the temporary table several times (once for each
+    /// row of the join tables it matches), so only one row for each key is inserted
+    /// (`DISTINCT ON`), whatever the constraints of the final table.
     ///
     /// In catalogid mode, if `catalogid` is part of the key, the rows of the chunk are
     /// all in `range`, so only the rows of the final table in `range` can match them.
@@ -201,8 +219,19 @@ impl Plan {
         {
             key_match.push_str(&format!(" AND {in_range}"));
         }
+        let distinct = if matches!(self.subset, Subset::Join { .. }) && !self.key.is_empty() {
+            let key = self
+                .key
+                .iter()
+                .map(|k| format!("s.{}", quote_ident(k)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("DISTINCT ON ({key}) ")
+        } else {
+            String::new()
+        };
         format!(
-            "INSERT INTO {table} ({columns}) SELECT {s_columns} FROM {STAGING} AS s \
+            "INSERT INTO {table} ({columns}) SELECT {distinct}{s_columns} FROM {STAGING} AS s \
              WHERE NOT EXISTS (SELECT 1 FROM {table} AS f WHERE {key_match}) \
              ON CONFLICT DO NOTHING",
             table = self.table.quoted(),
@@ -655,9 +684,9 @@ mod tests {
         assert_eq!(
             plan.select_sql(&CatalogidRange::ALL),
             "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"gaia_dr3_source\" AS s \
-             WHERE s.\"source_id\" IN (SELECT j1.\"source_id\" FROM \
-             \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS j1 WHERE j1.catalogid IN \
-             (SELECT t.catalogid FROM \"targetdb\".\"target\" AS t))"
+             JOIN \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS j1 \
+             ON s.\"source_id\" = j1.\"source_id\" WHERE j1.catalogid IN \
+             (SELECT t.catalogid FROM \"targetdb\".\"target\" AS t)"
         );
         let range = CatalogidRange {
             start: Some(10),
@@ -666,11 +695,11 @@ mod tests {
         assert_eq!(
             plan.select_sql(&range),
             "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"gaia_dr3_source\" AS s \
-             WHERE s.\"source_id\" IN (SELECT j1.\"source_id\" FROM \
-             \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS j1 WHERE j1.catalogid IN \
+             JOIN \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS j1 \
+             ON s.\"source_id\" = j1.\"source_id\" WHERE j1.catalogid IN \
              (SELECT t.catalogid FROM \"targetdb\".\"target\" AS t \
              WHERE t.catalogid >= 10 AND t.catalogid < 20) \
-             AND j1.catalogid >= 10 AND j1.catalogid < 20)"
+             AND j1.catalogid >= 10 AND j1.catalogid < 20"
         );
         assert!(
             plan.copy_out_sql(&range)
@@ -690,10 +719,10 @@ mod tests {
         assert_eq!(
             plan.select_sql(&CatalogidRange::ALL),
             "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"xp\" AS s \
-             WHERE s.\"id\" IN (SELECT j1.\"source_id\" FROM \"catalogdb\".\"gaia_dr3_source\" \
-             AS j1 WHERE j1.\"source_id\" IN (SELECT j2.\"source_id\" FROM \
-             \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS j2 WHERE j2.catalogid IN \
-             (SELECT t.catalogid FROM \"targetdb\".\"target\" AS t)))"
+             JOIN \"catalogdb\".\"gaia_dr3_source\" AS j1 ON s.\"id\" = j1.\"source_id\" \
+             JOIN \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS j2 \
+             ON j1.\"source_id\" = j2.\"source_id\" WHERE j2.catalogid IN \
+             (SELECT t.catalogid FROM \"targetdb\".\"target\" AS t)"
         );
     }
 
@@ -718,7 +747,7 @@ mod tests {
         assert_eq!(
             joined.select_sql(&CatalogidRange::ALL),
             "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"xp\" AS s \
-             WHERE s.\"version_id\" IN (SELECT j1.\"id\" FROM \"catalogdb\".\"version\" AS j1)"
+             JOIN \"catalogdb\".\"version\" AS j1 ON s.\"version_id\" = j1.\"id\""
         );
     }
 
@@ -732,6 +761,21 @@ mod tests {
              SELECT s.\"source_id\", s.\"ra\" FROM sdss_db_subset_staging AS s \
              WHERE NOT EXISTS (SELECT 1 FROM \"catalogdb\".\"gaia_dr3_source\" AS f \
              WHERE f.\"catalogid\" = s.\"catalogid\" AND f.\"version_id\" = s.\"version_id\") \
+             ON CONFLICT DO NOTHING"
+        );
+    }
+
+    #[test]
+    fn insert_removes_duplicates_in_join_mode() {
+        let mut plan = plan(catalog_to());
+        plan.key = vec!["source_id".into()];
+        assert_eq!(
+            plan.insert_sql(&CatalogidRange::ALL),
+            "INSERT INTO \"catalogdb\".\"gaia_dr3_source\" (\"source_id\", \"ra\") \
+             SELECT DISTINCT ON (s.\"source_id\") s.\"source_id\", s.\"ra\" \
+             FROM sdss_db_subset_staging AS s \
+             WHERE NOT EXISTS (SELECT 1 FROM \"catalogdb\".\"gaia_dr3_source\" AS f \
+             WHERE f.\"source_id\" = s.\"source_id\") \
              ON CONFLICT DO NOTHING"
         );
     }

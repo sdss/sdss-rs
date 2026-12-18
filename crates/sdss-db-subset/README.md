@@ -32,6 +32,8 @@ sdss-db-subset --generate-config config.yaml -s ...  # write a configuration fro
 | `--text` (use text instead of binary `COPY`) | | off |
 | `--work-mem` (for the insert on the destination) | `SDSS_DB_SUBSET_WORK_MEM` | server default |
 | `--source-workers` (parallel workers per query on the source; see [Performance](#performance)) | `SDSS_DB_SUBSET_SOURCE_WORKERS` | server default |
+| `--progress FILE` (record the chunks copied and skip them in later runs; see [Resuming](#resuming)) | `SDSS_DB_SUBSET_PROGRESS` | none |
+| `--skip TABLE` (tables of the configuration not to copy; repeat or separate with commas; see [Resuming](#resuming)) | | none |
 | `-n`, `--dry-run` | | off |
 | `--connect-timeout` (s) | `SDSS_DB_SUBSET_CONNECT_TIMEOUT` | `10` |
 | `--debug` (also logs the SQL, the catalogid range of each chunk and the time of each step; `-v` and `--verbose` are aliases) | | off |
@@ -94,11 +96,19 @@ The catalogids of each target table are split into chunks of `--chunk-size` dist
 1. The subset is streamed with `COPY (SELECT ...) TO STDOUT` on the source into `COPY ... FROM STDIN` on the destination, into a temporary table (`ON COMMIT DROP`).
 2. The temporary table is analysed and its rows are inserted into the final table with `WHERE NOT EXISTS` on the key and `ON CONFLICT DO NOTHING`.
 
-The catalogid range is applied both to the target table and to the `catalogid` column it is matched with, so the indexes on that column can be used. In `catalogid` mode, if `catalogid` is part of the key, the range is also applied when looking up the existing rows, so the insert reads only the rows of the final table in the range (through an index on `catalogid`) instead of the whole table.
+The catalogid range is applied both to the target table and to the `catalogid` column it is matched with, so the indexes on that column can be used. In `join` mode, the join tables are joined to the table (`FROM table JOIN join ON ...`) rather than matched with `IN`, so that the rows of the table are looked up by the parallel workers of the query; with `IN`, PostgreSQL looks them up in a single process. A row that matches several rows of the join tables is then streamed once for each, and only one row for each key is inserted (`SELECT DISTINCT ON (key)`). In `catalogid` mode, if `catalogid` is part of the key, the range is also applied when looking up the existing rows, so the insert reads only the rows of the final table in the range (through an index on `catalogid`) instead of the whole table.
 
-If a chunk fails, nothing is changed for that chunk, but earlier chunks stay committed; rerunning skips their rows when inserting (they are still streamed again). The remaining chunks of that table are skipped, the other tables are still copied, and the command exits with an error at the end.
+If a chunk fails, nothing is changed for that chunk, but earlier chunks stay committed; rerunning skips their rows when inserting (they are still streamed again, unless `--progress` is used; see [Resuming](#resuming)). The remaining chunks of that table are skipped, the other tables are still copied, and the command exits with an error at the end.
 
 The progress is logged as `[i/N] table` for the i-th of the N tables: one line per chunk with the rows copied, how many were new, and the size and time of the chunk, a line every minute while a chunk is streamed, and a summary when the table is done. With `--debug`, the catalogid range of each chunk, the time of the copy and of the insert, and the SQL statements are logged too. Log messages go to standard error, so standard output only has the SQL of `--dry-run` and the configuration of `--generate-config -`.
+
+### Resuming
+
+With `--progress FILE`, a line is appended to `FILE` (created if it doesn't exist) for each chunk committed on the destination, with the table, the catalogid range of the chunk, and the rows copied and inserted. Later runs with the same file skip the chunks listed in it without reading anything from the source, and the tables whose chunks are all listed. A run that was stopped or failed can then be resumed by running the same command again.
+
+A chunk is skipped only if its table and catalogid range are exactly the same as in the file. The ranges are recomputed in each run, so if `--chunk-size` or the target table change, they no longer match and all the chunks are copied again (safely, since existing rows are not inserted twice). The file doesn't record the configuration of the tables: after changing the subset of a table, remove its lines from the file (or use a new file). If a run stops between the commit of a chunk and the writing of its line, the chunk is copied again in the next run.
+
+To resume a run that didn't use `--progress`, list the tables already copied with `--skip` (e.g. `--skip catalogdb.catalog,catalogdb.catalog_to_allwise`). Skipped tables are still checked and can be joined with, so they don't need to be removed from the configuration (which would break the tables that join with them), but they are otherwise left untouched on the destination: they are not copied, vacuumed or indexed, and their autovacuum setting is not changed.
 
 ### Creating tables
 
