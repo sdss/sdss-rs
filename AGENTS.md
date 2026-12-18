@@ -30,7 +30,7 @@ There are two kinds of crates: library crates, which provide shared functionalit
 - Functionality shared by several crates belongs in a library crate, not duplicated in the binaries.
 - When a change affects the usage of a crate, update its `README.md`.
 
-### Maintaining the CHANGELOG.md files
+<!-- ### Maintaining the CHANGELOG.md files
 
 - Each crate has its own `CHANGELOG.md` in its directory (`crates/<crate-name>/CHANGELOG.md`). Only update the changelogs of the crates affected by a change. Create the file if it does not exist yet.
 - The CHANGELOG file is a Markdown file in which the second level header is the release version, in the format `## <version> - <release-date>`. Possible subsections are:
@@ -43,7 +43,7 @@ There are two kinds of crates: library crates, which provide shared functionalit
 - When opening a PR for a change, the change must be preceded by a link to the PR in the format `- #<PR-number>: <text describing the change>`.
 - If a PR has multiple changes in the same subsection, list the PR once, as `- #<PR-number>:`, followed by a nested list with one sub-item per change, instead of repeating the PR for each change.
 - Keep items with PR numbers on top and ordered by PR.
-- Always keep the Markdown files properly formatted and linted.
+- Always keep the Markdown files properly formatted and linted. -->
 
 ### Markdown
 
