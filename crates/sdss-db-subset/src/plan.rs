@@ -19,6 +19,8 @@ const STAGING: &str = "sdss_db_subset_staging";
 /// How the rows to copy are selected on the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subset {
+    /// All the rows.
+    All,
     /// Rows whose `catalogid` is in `target`.
     Catalogid { target: TableName },
     /// Rows whose `left` column matches the `right` column of a row of `join` in the
@@ -32,21 +34,26 @@ pub enum Subset {
 }
 
 impl Subset {
-    /// The table whose catalogids ultimately define the subset.
-    pub fn target(&self) -> &TableName {
+    /// The table whose catalogids ultimately define the subset, or `None` if all the
+    /// rows (of the table, or of the tables it joins with) are copied.
+    pub fn target(&self) -> Option<&TableName> {
         match self {
-            Self::Catalogid { target } => target,
+            Self::All => None,
+            Self::Catalogid { target } => Some(target),
             Self::Join { parent, .. } => parent.target(),
         }
     }
 
     /// Condition selecting the rows of the table aliased `alias` for the catalogids in
-    /// `range`. `depth` numbers the aliases of the join tables.
+    /// `range`, or `None` to select all the rows. `depth` numbers the aliases of the join
+    /// tables.
     ///
     /// The range is applied both to the target table and to the `catalogid` column that
-    /// is matched with it, so that indexes on the latter can be used.
-    fn condition(&self, alias: &str, range: &CatalogidRange, depth: usize) -> String {
-        match self {
+    /// is matched with it, so that indexes on the latter can be used. Without a target
+    /// table the range is always [`CatalogidRange::ALL`].
+    fn condition(&self, alias: &str, range: &CatalogidRange, depth: usize) -> Option<String> {
+        Some(match self {
+            Self::All => return None,
             Self::Catalogid { target } => {
                 let mut catalogids = format!("SELECT t.catalogid FROM {} AS t", target.quoted());
                 if let Some(condition) = range.condition("t.catalogid") {
@@ -65,15 +72,17 @@ impl Subset {
                 parent,
             } => {
                 let j = format!("j{depth}");
-                format!(
-                    "{alias}.{} IN (SELECT {j}.{} FROM {} AS {j} WHERE {})",
-                    quote_ident(left),
+                let mut values = format!(
+                    "SELECT {j}.{} FROM {} AS {j}",
                     quote_ident(right),
-                    join.quoted(),
-                    parent.condition(&j, range, depth + 1)
-                )
+                    join.quoted()
+                );
+                if let Some(condition) = parent.condition(&j, range, depth + 1) {
+                    values.push_str(&format!(" WHERE {condition}"));
+                }
+                format!("{alias}.{} IN ({values})", quote_ident(left))
             }
-        }
+        })
     }
 }
 
@@ -123,12 +132,15 @@ impl Plan {
 
     /// Query that selects the subset on the source, for the catalogids in `range`.
     pub fn select_sql(&self, range: &CatalogidRange) -> String {
-        format!(
-            "SELECT {} FROM {} AS s WHERE {}",
+        let mut sql = format!(
+            "SELECT {} FROM {} AS s",
             self.column_list(Some("s")),
             self.table.quoted(),
-            self.subset.condition("s", range, 1)
-        )
+        );
+        if let Some(condition) = self.subset.condition("s", range, 1) {
+            sql.push_str(&format!(" WHERE {condition}"));
+        }
+        sql
     }
 
     /// `COPY` that streams the subset for `range` out of the source.
@@ -307,6 +319,7 @@ impl Checker<'_> {
 
         // The subset.
         let subset = match &config.mode {
+            Mode::All => Subset::All,
             Mode::Catalogid { target } => {
                 if !has_column(&columns, "catalogid") {
                     errors.push("has no catalogid column, needed in catalogid mode".into());
@@ -622,7 +635,7 @@ mod tests {
         let plan = plan(catalog_to());
         assert_eq!(
             plan.subset.target(),
-            &TableName::new("targetdb", "target")
+            Some(&TableName::new("targetdb", "target"))
         );
         assert_eq!(
             plan.select_sql(&CatalogidRange::ALL),
@@ -666,6 +679,31 @@ mod tests {
              AS j1 WHERE j1.\"source_id\" IN (SELECT j2.\"source_id\" FROM \
              \"catalogdb\".\"catalog_to_gaia_dr3_source\" AS j2 WHERE j2.catalogid IN \
              (SELECT t.catalogid FROM \"targetdb\".\"target\" AS t)))"
+        );
+    }
+
+    #[test]
+    fn select_all() {
+        let all = plan(Subset::All);
+        assert_eq!(all.subset.target(), None);
+        assert_eq!(
+            all.select_sql(&CatalogidRange::ALL),
+            "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"gaia_dr3_source\" AS s"
+        );
+
+        // A table joined with a table copied whole.
+        let mut joined = plan(Subset::Join {
+            join: TableName::new("catalogdb", "version"),
+            left: "version_id".into(),
+            right: "id".into(),
+            parent: Box::new(Subset::All),
+        });
+        joined.table = TableName::new("catalogdb", "xp");
+        assert_eq!(joined.subset.target(), None);
+        assert_eq!(
+            joined.select_sql(&CatalogidRange::ALL),
+            "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"xp\" AS s \
+             WHERE s.\"version_id\" IN (SELECT j1.\"id\" FROM \"catalogdb\".\"version\" AS j1)"
         );
     }
 

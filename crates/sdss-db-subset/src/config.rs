@@ -18,6 +18,8 @@
 //!     left: source_id                    # column of this table
 //!     right: source_id                   # column of the join table
 //!     key: [source_id]                   # optional; columns used to skip existing rows
+//!   - table: catalogdb.version
+//!     mode: all                          # all the rows, not a subset
 //! ```
 
 use std::collections::BTreeSet;
@@ -50,6 +52,8 @@ pub struct TableConfig {
 /// How the rows of a table are selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
+    /// All the rows.
+    All,
     /// Rows whose `catalogid` is in `target`.
     Catalogid { target: TableName },
     /// Rows whose `left` column matches the `right` column of a row in the subset of
@@ -84,6 +88,7 @@ struct RawTable {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum RawMode {
+    All,
     Catalogid,
     Join,
 }
@@ -143,6 +148,19 @@ impl TableConfig {
             |field: &str, mode: &str| format!("{field} is not allowed in {mode} mode");
 
         let mode = match raw.mode {
+            RawMode::All => {
+                for (field, value) in [
+                    ("target", &raw.target),
+                    ("join", &raw.join),
+                    ("left", &raw.left),
+                    ("right", &raw.right),
+                ] {
+                    if value.is_some() {
+                        return Err(not_allowed(field, "all"));
+                    }
+                }
+                Mode::All
+            }
             RawMode::Catalogid => {
                 for (field, value) in [
                     ("join", &raw.join),
@@ -216,7 +234,8 @@ mod tests {
     #[test]
     fn example_parses() {
         let config = Config::parse(include_str!("../config.example.yaml")).unwrap();
-        assert_eq!(config.tables[0].table, name("catalogdb.catalog"));
+        assert_eq!(config.tables[0].table, name("catalogdb.version"));
+        assert_eq!(config.tables[0].mode, Mode::All);
     }
 
     #[test]
@@ -237,6 +256,12 @@ mod tests {
                  left: ' id '
                  right: ''
                  key: [id, other]
+               - table: a.v
+                 mode: all
+               - table: a.w
+                 mode: join
+                 join: a.v
+                 left: id
             ",
         )
         .unwrap();
@@ -257,6 +282,12 @@ mod tests {
                 },
                 Mode::Join {
                     join: name("a.x"),
+                    left: Some("id".into()),
+                    right: None
+                },
+                Mode::All,
+                Mode::Join {
+                    join: name("a.v"),
                     left: Some("id".into()),
                     right: None
                 },
@@ -284,6 +315,10 @@ mod tests {
         assert!(
             err("tables:\n - {table: a.b, mode: join, target: a.c}")
                 .contains("target is not allowed")
+        );
+        assert!(
+            err("tables:\n - {table: a.b, mode: all, target: a.c}")
+                .contains("target is not allowed in all mode")
         );
         assert!(err("tables:\n - {table: a.b, mode: join}").contains("needs the table"));
         assert!(err("tables:\n - {table: a.b, mode: join, join: a.b}").contains("itself"));

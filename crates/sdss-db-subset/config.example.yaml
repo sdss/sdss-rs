@@ -1,6 +1,8 @@
 # sdss-db-subset configuration: the tables to copy, in order, and how each one is subset.
 #
-# Each table (schema.table) has one of two modes:
+# Each table (schema.table) has one of three modes:
+#
+#   all        All the rows. Use it for small tables that are needed whole.
 #
 #   catalogid  Rows whose catalogid is in `target` (default: targetdb.target). The table
 #              and the target table must have a catalogid column.
@@ -17,7 +19,14 @@
 # named like the primary key of <name>.
 
 tables:
+  - table: catalogdb.version
+    mode: all
+
   - table: catalogdb.catalog
+    mode: catalogid
+  - table: catalogdb.sdss_id_flat
+    mode: catalogid
+  - table: catalogdb.sdss_id_to_catalog
     mode: catalogid
 
   - table: catalogdb.catalog_to_allwise

@@ -27,10 +27,20 @@ use crate::chunks::{CatalogidRange, catalogid_ranges};
 use crate::cli::Cli;
 use crate::config::Config;
 use crate::copy::copy_table;
-use crate::plan::{CheckOptions, Plan};
+use crate::plan::{CheckOptions, Plan, Subset};
 
 /// Catalogid ranges of each target table.
 type Ranges = BTreeMap<TableName, Vec<CatalogidRange>>;
+
+/// The catalogid ranges a table is copied in: those of its target table, or a single
+/// chunk for the tables that are copied whole.
+fn table_ranges<'a>(plan: &Plan, ranges: &'a Ranges) -> &'a [CatalogidRange] {
+    const ALL: &[CatalogidRange] = &[CatalogidRange::ALL];
+    match plan.subset.target() {
+        Some(target) => &ranges[target],
+        None => ALL,
+    }
+}
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -94,7 +104,7 @@ fn main() -> anyhow::Result<()> {
     let ranges = split_catalogids(&mut clients.source, &plans, cli.chunk_size)?;
     if cli.dry_run {
         for plan in &plans {
-            print_plan(plan, &ranges[plan.subset.target()]);
+            print_plan(plan, table_ranges(plan, &ranges));
         }
         return Ok(());
     }
@@ -146,7 +156,7 @@ fn run(
             &mut clients.source,
             &mut clients.destination,
             plan,
-            &ranges[plan.subset.target()],
+            table_ranges(plan, ranges),
             cli.work_mem.as_deref(),
         );
         match result {
@@ -249,7 +259,9 @@ fn split_catalogids(
 ) -> anyhow::Result<Ranges> {
     let mut ranges = Ranges::new();
     for plan in plans {
-        let target = plan.subset.target();
+        let Some(target) = plan.subset.target() else {
+            continue;
+        };
         if ranges.contains_key(target) {
             continue;
         }
@@ -317,10 +329,15 @@ impl Clients {
 /// Prints the statements that would be run for a table, for the first chunk.
 fn print_plan(plan: &Plan, ranges: &[CatalogidRange]) {
     let first = ranges.first().copied().unwrap_or(CatalogidRange::ALL);
+    let subset = match (&plan.subset, plan.subset.target()) {
+        (Subset::All, _) => "all rows".to_owned(),
+        (_, Some(target)) => format!("subset of {target}"),
+        (Subset::Join { join, .. }, None) => format!("rows that join with {join}"),
+        (Subset::Catalogid { .. }, None) => unreachable!("catalogid subsets have a target"),
+    };
     println!(
-        "-- {} (subset of {}; key: {})",
+        "-- {} ({subset}; key: {})",
         plan.table,
-        plan.subset.target(),
         plan.key.join(", ")
     );
     if let Some(ddl) = &plan.create {

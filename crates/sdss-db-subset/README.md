@@ -56,10 +56,12 @@ tables:
     key: [source_id]
 ```
 
-Table names must include the schema. Each table has one of two modes:
+Table names must include the schema. Each table has one of three modes:
+
+- `all`: all the rows of the table, except those that already exist on the destination. Use it for tables that are needed whole, like small lookup tables. The rows are copied in a single chunk, in one transaction, whatever `--chunk-size` is.
 
 - `catalogid`: rows whose `catalogid` is in the `target` table (`targetdb.target` by default). Both tables must have a `catalogid` column.
-- `join`: rows whose `left` column matches the `right` column of a row in the subset of the `join` table. The `join` table must be defined earlier in the file, and its own subset is used. For example, `gaia_dr3_source` above is subset by the rows of `catalog_to_gaia_dr3_source` whose `catalogid` is in `targetdb.target`. Joins can be chained. If only one of `left` and `right` is given, the other has the same name. If neither is given, the join table must be the `catalog_to_<table>` table of the table, and the primary key of the table is used for both.
+- `join`: rows whose `left` column matches the `right` column of a row in the subset of the `join` table. The `join` table must be defined earlier in the file, and its own subset is used. For example, `gaia_dr3_source` above is subset by the rows of `catalog_to_gaia_dr3_source` whose `catalogid` is in `targetdb.target`. Joins can be chained, and a table can join with an `all` table (then it is copied in a single chunk too). If only one of `left` and `right` is given, the other has the same name. If neither is given, the join table must be the `catalog_to_<table>` table of the table, and the primary key of the table is used for both.
 
 `key` optionally gives the columns used to skip rows that already exist on the destination. By default the primary key is used (on the destination, else on the source), or for `catalog_to_<name>` tables without one, `catalogid` and the column named like the primary key of `<name>` (e.g. `catalogid, source_id`). Tables without a primary key, like `gaia_dr3_xp_params`, need a `key`.
 
@@ -67,10 +69,11 @@ Table names must include the schema. Each table has one of two modes:
 
 `--generate-config FILE` writes a configuration with the tables of the source (only `--source` is needed) and exits, without copying anything. An existing file is not overwritten. It includes:
 
-- `catalog` and every `catalog_to_<name>` table of the catalogue schema (`--catalog-schema`, `catalogdb` by default), in `catalogid` mode. A `catalog_to_<name>` table without a primary key gets `key: [catalogid, target_id]` if it has a `target_id` column and the default key can't be used.
+- The `version` table of the catalogue schema, if it exists, in `all` mode.
+- `catalog`, `sdss_id_flat` and `sdss_id_to_catalog` (the last two if they exist), and every `catalog_to_<name>` table of the catalogue schema (`--catalog-schema`, `catalogdb` by default), in `catalogid` mode. A `catalog_to_<name>` table without a primary key gets `key: [catalogid, target_id]` if it has a `target_id` column and the default key can't be used.
 - Every `<name>` table that has a `catalog_to_<name>` table, in `join` mode with it. The primary key of `<name>` is matched with the column of the same name in `catalog_to_<name>` (the default, so `left` and `right` are omitted), or else with its `target_id` column.
 
-Tables that can't be configured automatically (for example, a `<name>` table without a single-column primary key) are written commented out, with the reason. Review the file and remove the tables that don't need to be copied before using it.
+Tables that can't be configured automatically (for example, a `<name>` table without a single-column primary key) are written commented out, with the reason. Review the file before using it: remove the tables that don't need to be copied, and add the ones to copy whole with `mode: all`.
 
 ## How it works
 
@@ -79,13 +82,13 @@ Tables that can't be configured automatically (for example, a `<name>` table wit
 Before anything is changed, the configuration is checked against both databases, and all the problems found are reported together:
 
 - Each table exists on the source and on the destination (or, with `--create-tables`, can be created there). The column names and types must be the same on both databases; the column order, indexes and primary keys may differ.
-- The columns of the subset exist: `catalogid` for the table and target table in `catalogid` mode, and the `left` and `right` columns in `join` mode. The key columns exist.
+- The columns of the subset exist: none in `all` mode, `catalogid` for the table and target table in `catalogid` mode, and the `left` and `right` columns in `join` mode. The key columns exist.
 - On the destination, the table is an ordinary table owned by the user (needed to change its autovacuum setting and to vacuum it).
 - Every statement of the copy is tried without changing anything: the select on the source with `EXPLAIN`, and on the destination, in a transaction that is rolled back, the creation of the table (with `--create-tables`), the temporary table and the insert with `EXPLAIN`. This catches problems like missing privileges, schemas, types or extensions.
 
 ### Copy
 
-The catalogids of each target table are split into chunks of `--chunk-size` distinct catalogids (the first and last chunks are open-ended). Each table is copied one chunk at a time, and for each chunk, in its own transaction on the destination:
+The catalogids of each target table are split into chunks of `--chunk-size` distinct catalogids (the first and last chunks are open-ended). Tables in `all` mode, and the tables that join with them, are copied in a single chunk. Each table is copied one chunk at a time, and for each chunk, in its own transaction on the destination:
 
 1. The subset is streamed with `COPY (SELECT ...) TO STDOUT` on the source into `COPY ... FROM STDIN` on the destination, into a temporary table (`ON COMMIT DROP`).
 2. The temporary table is analysed and its rows are inserted into the final table with `WHERE NOT EXISTS` on the key and `ON CONFLICT DO NOTHING`.
