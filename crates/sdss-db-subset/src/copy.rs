@@ -33,6 +33,7 @@ impl std::ops::AddAssign for Stats {
 }
 
 /// Copies the subset of a table, one catalogid range at a time (see [`copy_chunk`]).
+/// `label` identifies the table in the log messages.
 ///
 /// Each chunk is committed on its own, so if a chunk fails the previous ones are kept
 /// and a new run skips their rows when inserting.
@@ -42,24 +43,38 @@ pub fn copy_table(
     plan: &Plan,
     ranges: &[CatalogidRange],
     work_mem: Option<&str>,
+    label: &str,
 ) -> anyhow::Result<Stats> {
-    let table = &plan.table;
     let mut total = Stats::default();
     for (i, range) in ranges.iter().enumerate() {
         crate::interrupt::check()?;
         let label = if ranges.len() > 1 {
-            format!(
-                "{table} [chunk {}/{}: {range}]",
-                i + 1,
-                ranges.len()
-            )
+            format!("{label}: chunk {}/{}", i + 1, ranges.len())
         } else {
-            table.to_string()
+            label.to_owned()
         };
-        total += copy_chunk(source, destination, plan, range, work_mem, &label)
+        log::debug!("{label}: copying {range}.");
+        let stats = copy_chunk(source, destination, plan, range, work_mem, &label)
             .with_context(|| format!("chunk {}/{} ({range})", i + 1, ranges.len()))?;
+        if ranges.len() > 1 {
+            log::info!("{label}: {}.", stats.summary());
+        }
+        total += stats;
     }
     Ok(total)
+}
+
+impl Stats {
+    /// A one-line summary, e.g. `1,000 rows, 800 new (1.2 MB in 3.4 s)`.
+    pub fn summary(&self) -> String {
+        format!(
+            "{} rows, {} new ({} in {})",
+            sdss_db::fmt::thousands(self.copied as i64),
+            sdss_db::fmt::thousands(self.inserted as i64),
+            sdss_db::fmt::bytes(self.bytes as f64),
+            sdss_db::fmt::seconds(self.elapsed.as_secs_f64())
+        )
+    }
 }
 
 /// Copies the rows of a table for a range of catalogids, in a single transaction on the
@@ -106,7 +121,7 @@ fn copy_chunk(
         .finish()
         .context("failed to finish COPY on the destination")?;
     let bytes = reader.bytes;
-    log::info!(
+    log::debug!(
         "{label}: copied {} rows ({}) in {}.",
         sdss_db::fmt::thousands(copied as i64),
         sdss_db::fmt::bytes(bytes as f64),
@@ -117,7 +132,9 @@ fn copy_chunk(
         tx.rollback().context("failed to roll back")?;
         0
     } else {
-        tx.batch_execute(&plan.analyze_staging_sql())
+        let sql = plan.analyze_staging_sql();
+        log::debug!("destination: {sql}");
+        tx.batch_execute(&sql)
             .context("failed to analyze the temporary table")?;
 
         let sql = plan.insert_sql();
@@ -127,7 +144,7 @@ fn copy_chunk(
             .execute(&sql, &[])
             .context("failed to insert into the final table")?;
         tx.commit().context("failed to commit")?;
-        log::info!(
+        log::debug!(
             "{label}: inserted {} new rows ({} already existed) in {}.",
             sdss_db::fmt::thousands(inserted as i64),
             sdss_db::fmt::thousands(copied.saturating_sub(inserted) as i64),
@@ -185,5 +202,28 @@ impl<R: Read> Read for Progress<R> {
             );
         }
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary() {
+        let stats = Stats {
+            copied: 1_234_567,
+            inserted: 1_000,
+            bytes: 2_000_000,
+            elapsed: Duration::from_secs(5),
+        };
+        assert_eq!(
+            stats.summary(),
+            format!(
+                "1,234,567 rows, 1,000 new ({} in {})",
+                sdss_db::fmt::bytes(2e6),
+                sdss_db::fmt::seconds(5.0)
+            )
+        );
     }
 }

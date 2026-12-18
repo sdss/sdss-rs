@@ -33,7 +33,7 @@ sdss-db-subset --generate-config config.yaml -s ...  # write a configuration fro
 | `--work-mem` (for the insert on the destination) | `SDSS_DB_SUBSET_WORK_MEM` | server default |
 | `-n`, `--dry-run` | | off |
 | `--connect-timeout` (s) | `SDSS_DB_SUBSET_CONNECT_TIMEOUT` | `10` |
-| `-v`, `--verbose` (also logs the SQL) | | off |
+| `--debug` (also logs the SQL, the catalogid range of each chunk and the time of each step; `-v` and `--verbose` are aliases) | | off |
 
 URIs use the libpq format. Passwords not in the URI are read from `~/.pgpass` (or `$PGPASSFILE`).
 
@@ -96,6 +96,8 @@ The catalogids of each target table are split into chunks of `--chunk-size` dist
 The catalogid range is applied both to the target table and to the `catalogid` column it is matched with, so the indexes on that column can be used.
 
 If a chunk fails, nothing is changed for that chunk, but earlier chunks stay committed; rerunning skips their rows when inserting (they are still streamed again). The remaining chunks of that table are skipped, the other tables are still copied, and the command exits with an error at the end.
+
+The progress is logged as `[i/N] table` for the i-th of the N tables: one line per chunk with the rows copied, how many were new, and the size and time of the chunk, a line every minute while a chunk is streamed, and a summary when the table is done. With `--debug`, the catalogid range of each chunk, the time of the copy and of the insert, and the SQL statements are logged too. Log messages go to standard error, so standard output only has the SQL of `--dry-run` and the configuration of `--generate-config -`.
 
 ### Creating tables
 

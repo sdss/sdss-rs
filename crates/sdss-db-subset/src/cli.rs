@@ -118,9 +118,10 @@ pub struct Cli {
     )]
     pub connect_timeout: u64,
 
-    /// Show debug output, including the SQL statements.
-    #[arg(short, long)]
-    pub verbose: bool,
+    /// Show debug output: the SQL statements, the catalogid range of each chunk and the
+    /// time of each step.
+    #[arg(long, alias = "verbose", short_alias = 'v')]
+    pub debug: bool,
 }
 
 #[cfg(test)]
@@ -148,6 +149,17 @@ mod tests {
         assert_eq!(cli.destination.as_deref(), Some("y"));
         assert!(!cli.create_tables && !cli.vacuum && !cli.dry_run);
         assert_eq!(cli.chunk_size, 1_000_000);
+        assert!(!cli.debug);
+    }
+
+    #[test]
+    fn debug() {
+        // -v and --verbose are kept as aliases of --debug.
+        for flag in ["--debug", "--verbose", "-v"] {
+            let cli = Cli::try_parse_from(["sdss-db-subset", "c.yaml", "-s", "x", "-d", "y", flag])
+                .unwrap();
+            assert!(cli.debug, "{flag}");
+        }
     }
 
     #[test]

@@ -45,7 +45,7 @@ fn table_ranges<'a>(plan: &Plan, ranges: &'a Ranges) -> &'a [CatalogidRange] {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
-    let level = if cli.verbose {
+    let level = if cli.debug {
         LevelFilter::Debug
     } else {
         LevelFilter::Info
@@ -55,8 +55,9 @@ fn main() -> anyhow::Result<()> {
         ConfigBuilder::new()
             .add_filter_allow_str(env!("CARGO_CRATE_NAME"))
             .add_filter_allow_str("sdss_db")
+            .set_thread_level(LevelFilter::Off)
             .build(),
-        TerminalMode::Mixed,
+        TerminalMode::Stderr,
         ColorChoice::Auto,
     )?;
     interrupt::install().context("failed to install the Ctrl-C handler")?;
@@ -146,29 +147,33 @@ fn run(
 ) -> anyhow::Result<()> {
     let mut failed = Vec::new();
 
-    for plan in plans {
+    for (i, plan) in plans.iter().enumerate() {
         if interrupt::is_interrupted() {
             break;
         }
         let table = &plan.table;
-        log::info!("{table}: copying.");
+        let label = format!("[{}/{}] {table}", i + 1, plans.len());
+        let table_ranges = table_ranges(plan, ranges);
+        if table_ranges.len() > 1 {
+            log::info!(
+                "{label}: copying in {} chunks.",
+                table_ranges.len()
+            );
+        } else {
+            log::info!("{label}: copying.");
+        }
         let result = copy_table(
             &mut clients.source,
             &mut clients.destination,
             plan,
-            table_ranges(plan, ranges),
+            table_ranges,
             cli.work_mem.as_deref(),
+            &label,
         );
         match result {
-            Ok(stats) => log::info!(
-                "{table}: done in {} ({} streamed); {} of {} rows were new.",
-                sdss_db::fmt::seconds(stats.elapsed.as_secs_f64()),
-                sdss_db::fmt::bytes(stats.bytes as f64),
-                sdss_db::fmt::thousands(stats.inserted as i64),
-                sdss_db::fmt::thousands(stats.copied as i64),
-            ),
+            Ok(stats) => log::info!("{label}: done; {}.", stats.summary()),
             Err(err) => {
-                log::error!("{table}: {err:#}");
+                log::error!("{label}: {err:#}");
                 failed.push(format!("{table} (copy)"));
                 // A failure in the middle of a COPY can leave a connection in an
                 // unusable state, so start the next table with new ones.
