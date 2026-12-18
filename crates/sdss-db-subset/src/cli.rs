@@ -114,6 +114,13 @@ pub struct Cli {
     #[arg(long, env = "SDSS_DB_SUBSET_SOURCE_WORKERS", value_name = "N")]
     pub source_workers: Option<u32>,
 
+    /// File that records the chunks copied, one line per chunk committed on the
+    /// destination. Chunks already in the file are skipped, so a run that was stopped
+    /// can be resumed without reading their rows again. Created if it doesn't exist.
+    #[arg(long, env = "SDSS_DB_SUBSET_PROGRESS", value_name = "FILE")]
+    pub progress: Option<PathBuf>,
+
+
     /// Check the configuration and print the SQL that would be run for each table,
     /// without copying anything.
     #[arg(short = 'n', long)]

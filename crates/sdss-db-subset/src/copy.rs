@@ -36,18 +36,27 @@ impl std::ops::AddAssign for Stats {
 /// `label` identifies the table in the log messages.
 ///
 /// Each chunk is committed on its own, so if a chunk fails the previous ones are kept
-/// and a new run skips their rows when inserting.
+/// and a new run skips their rows when inserting. With `progress`, the chunks recorded
+/// there are skipped, and each chunk is recorded once committed.
 pub fn copy_table(
     source: &mut Client,
     destination: &mut Client,
     plan: &Plan,
     ranges: &[CatalogidRange],
     work_mem: Option<&str>,
+    mut progress: Option<&mut crate::progress::Progress>,
     label: &str,
 ) -> anyhow::Result<Stats> {
     let mut total = Stats::default();
     for (i, range) in ranges.iter().enumerate() {
         crate::interrupt::check()?;
+        if progress
+            .as_deref()
+            .is_some_and(|progress| progress.is_done(&plan.table, range))
+        {
+            log::debug!("{label}: {range} already copied; skipped.");
+            continue;
+        }
         let label = if ranges.len() > 1 {
             format!("{label}: chunk {}/{}", i + 1, ranges.len())
         } else {
@@ -56,6 +65,9 @@ pub fn copy_table(
         log::debug!("{label}: copying {range}.");
         let stats = copy_chunk(source, destination, plan, range, work_mem, &label)
             .with_context(|| format!("chunk {}/{} ({range})", i + 1, ranges.len()))?;
+        if let Some(progress) = progress.as_deref_mut() {
+            progress.record(&plan.table, range, &stats)?;
+        }
         if ranges.len() > 1 {
             log::info!("{label}: {}.", stats.summary());
         }

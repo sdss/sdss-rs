@@ -6,7 +6,7 @@ use sdss_db::TableName;
 use sdss_db::postgres::Client;
 
 /// A half-open range of catalogids, `[start, end)`. A missing bound is unbounded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CatalogidRange {
     pub start: Option<i64>,
     pub end: Option<i64>,

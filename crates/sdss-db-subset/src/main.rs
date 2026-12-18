@@ -10,6 +10,7 @@ mod create;
 mod generate;
 mod interrupt;
 mod plan;
+mod progress;
 mod relations;
 
 use std::collections::BTreeMap;
@@ -28,6 +29,7 @@ use crate::cli::Cli;
 use crate::config::Config;
 use crate::copy::copy_table;
 use crate::plan::{CheckOptions, Plan, Subset};
+use crate::progress::Progress;
 
 /// Catalogid ranges of each target table.
 type Ranges = BTreeMap<TableName, Vec<CatalogidRange>>;
@@ -110,6 +112,18 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let progress = match &cli.progress {
+        Some(path) => {
+            let progress = Progress::open(path)?;
+            log::info!(
+                "Recording the chunks copied in {}.",
+                path.display()
+            );
+            Some(progress)
+        }
+        None => None,
+    };
+
     create_tables(&mut clients.destination, &plans)?;
 
     let tables: Vec<TableName> = plans.iter().map(|plan| plan.table.clone()).collect();
@@ -121,6 +135,7 @@ fn main() -> anyhow::Result<()> {
         clients,
         &plans,
         &ranges,
+        progress,
     );
     let restored = guard.restore();
 
@@ -144,6 +159,7 @@ fn run(
     mut clients: Clients,
     plans: &[Plan],
     ranges: &Ranges,
+    mut progress: Option<Progress>,
 ) -> anyhow::Result<()> {
     let mut failed = Vec::new();
 
@@ -154,6 +170,21 @@ fn run(
         let table = &plan.table;
         let label = format!("[{}/{}] {table}", i + 1, plans.len());
         let table_ranges = table_ranges(plan, ranges);
+        let done = progress.as_ref().map_or(0, |progress| {
+            table_ranges
+                .iter()
+                .filter(|range| progress.is_done(table, range))
+                .count()
+        });
+        if let Some(progress) = &progress
+            && done == table_ranges.len()
+        {
+            log::info!(
+                "{label}: already copied (in {}); skipped.",
+                progress.path().display()
+            );
+            continue;
+        }
         if table_ranges.len() > 1 {
             log::info!(
                 "{label}: copying in {} chunks.",
@@ -162,12 +193,16 @@ fn run(
         } else {
             log::info!("{label}: copying.");
         }
+        if done > 0 {
+            log::info!("{label}: skipping {done} chunk(s) already copied.");
+        }
         let result = copy_table(
             &mut clients.source,
             &mut clients.destination,
             plan,
             table_ranges,
             cli.work_mem.as_deref(),
+            progress.as_mut(),
             &label,
         );
         match result {
@@ -407,4 +442,5 @@ mod tests {
             "SET max_parallel_workers_per_gather = 9; SET min_parallel_index_scan_size = '8kB'"
         );
     }
+
 }
