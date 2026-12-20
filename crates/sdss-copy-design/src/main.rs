@@ -333,6 +333,24 @@ struct Sdss6Refs {
     cadence_pk: Option<i64>,
 }
 
+/// The values left NULL (or rows not inserted) in sdss6db for the new designs, with the
+/// option that sets them, if any.
+fn unset_values(refs: &Sdss6Refs) -> Vec<&'static str> {
+    let mut values = vec![
+        "design.design_mode_label (NULL)",
+        "design.assignment_hash (NULL)",
+    ];
+    if refs.design_version_pk.is_none() {
+        values.push("design.design_version_pk (NULL; set with --robostrategy-plan)");
+    }
+    if refs.field_pk.is_some() {
+        values.push("design_to_field.exposure and design_to_field.field_exposure (NULL)");
+    } else {
+        values.push("design_to_field (no entries: the designs have no field; set with --field-id)");
+    }
+    values
+}
+
 /// The pk of the `targetdb.cadence` with this label.
 fn cadence_pk(client6: &mut Client, label: &str) -> anyhow::Result<i64> {
     let Some(pk) = db::cadence_pk_by_label(client6, label)? else {
@@ -820,6 +838,16 @@ fn insert(
         .collect::<anyhow::Result<Vec<_>>>()?;
     let rows = copy_assignments(&assignments, &options.new_design_ids);
 
+    log::warn!(
+        "Values that will be left unset in sdss6db for the new designs, to be filled in \
+         later if needed:\n{}",
+        unset_values(refs)
+            .iter()
+            .map(|value| format!("  - {value}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+
     log::debug!("Inserting the designs into sdss6db.");
     let designs: Vec<(i64, &Design)> = options
         .new_design_ids
@@ -1069,6 +1097,24 @@ mod tests {
         );
         assert!(opts.is_replaced(Category::Sky) && !opts.is_replaced(Category::Science));
         assert_eq!(opts.cartons(), ["sci", "std_a", "sky_a", "sky_b"]);
+    }
+
+    #[test]
+    fn unset() {
+        let refs = |design_version_pk, field_pk| Sdss6Refs {
+            design_version_pk,
+            field_pk,
+            priority: None,
+            cadence_pk: None,
+        };
+        let values = unset_values(&refs(None, None));
+        assert_eq!(values.len(), 4);
+        assert!(values[2].starts_with("design.design_version_pk"));
+        assert!(values[3].starts_with("design_to_field (no entries"));
+
+        let values = unset_values(&refs(Some(347), Some(2)));
+        assert_eq!(values.len(), 3);
+        assert!(values[2].starts_with("design_to_field.exposure"));
     }
 
     #[test]

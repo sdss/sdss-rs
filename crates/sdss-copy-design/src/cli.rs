@@ -31,8 +31,9 @@ use clap::Parser;
 ///
 /// Only `targetdb.design`, `targetdb.assignment` and, with `--field-id`,
 /// `targetdb.design_to_field` are populated. `field` and `design_mode` are not touched
-/// (`design_mode_label` is left NULL). The same design and assignments are inserted for
-/// each new design_id. All the inserts are done in a single transaction.
+/// (`design_mode_label` and `assignment_hash` are left NULL; a warning lists the values
+/// to fill in later). The same design and assignments are inserted for each new
+/// design_id. All the inserts are done in a single transaction.
 ///
 /// WARNING: `--priority` and `--cadence` OVERWRITE the `priority` and `cadence_pk` of
 /// EXISTING `targetdb.carton_to_target` entries. The new assignments use the existing
