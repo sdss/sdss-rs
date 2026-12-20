@@ -29,6 +29,7 @@ There are two kinds of crates: library crates, which provide shared functionalit
 - Declare third-party dependencies in `[workspace.dependencies]` of the root `Cargo.toml` and reference them with `foo = { workspace = true }`. New crates go under `crates/`, inherit the workspace metadata and lints, and must be listed in the root `README.md` and in `docs/index.md` (see "Adding a new crate" in the `README.md`).
 - Functionality shared by several crates belongs in a library crate, not duplicated in the binaries.
 - When a change affects the usage of a crate, update its `README.md`.
+- Do not commit or push anything without explicit permission.
 - Unless explicitly asked, commit the changes directly to main, but do not commit and push in one action, since the user may change their mind and want to open a PR with the just committed changes.
 - Try to follow the 72/80 rule for commit messages. It's OK to go a bit over 72 (but ideally no more than 80 characters) if necessary for clarity.
 - Keep PR titles reasonably short (ideally no more than 60 characters but more if needed for clarity).
