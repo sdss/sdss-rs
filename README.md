@@ -16,6 +16,35 @@ Each crate has its own `README.md` with specific instructions. The API documenta
 
 ## Installing the command-line tools
 
+### With the install script
+
+The [`install.sh`](install.sh) script installs a command-line tool with a single command, without cloning the repository. Give it the name of the crate to install (in this example, `sdss-db-subset`):
+
+```console
+curl -LsSf https://raw.githubusercontent.com/sdss/sdss-rs/main/install.sh | bash -s -- sdss-db-subset
+```
+
+By default, it installs the latest release of the crate, or the `main` branch if the crate has no releases yet. Pre-releases (e.g. `0.2.0-alpha.1`) are skipped and must be requested explicitly with `--tag`. If the [GitHub release](https://github.com/sdss/sdss-rs/releases) of the tag has a prebuilt binary that runs on the system (Linux with glibc 2.35 or newer, or macOS, on x86_64 or arm64), the script downloads it, verifies its SHA256 checksum, and copies it to `~/.local/bin`. Otherwise, it builds the crate from source with `cargo install` (see below), which requires a [Rust toolchain](https://rustup.rs).
+
+Options are passed after the crate name:
+
+- `--tag <tag>` installs a specific tag, including pre-releases, given either in full (`sdss-db-subset-0.2.0`) or as a version (`0.2.0`).
+- `--branch <branch>` builds a branch from source. Prebuilt binaries are only available for tags.
+- `--source` always builds from source, even if a prebuilt binary is available. `--binary` does the opposite: it fails instead of building from source if there is no prebuilt binary for the system.
+- `--root <dir>` installs the binary in `<dir>/bin` instead of `~/.local/bin`. Make sure that `<dir>/bin` is in your `PATH`.
+- `--profile <name>` and `--force` are passed to `cargo install` when building from source (see below).
+- `--dry-run` prints what would be done without installing anything.
+
+For example, to build the `main` branch from source with the `optimised` profile and install it in `/opt/sdss/bin`:
+
+```console
+curl -LsSf https://raw.githubusercontent.com/sdss/sdss-rs/main/install.sh | bash -s -- sdss-db-subset --branch main --profile optimised --root /opt/sdss
+```
+
+Run the script with `--help` for the full list of options. The script queries GitHub to find the latest release; if the anonymous API rate limit is hit, set the `GITHUB_TOKEN` environment variable or pass `--tag` or `--branch`.
+
+### With cargo
+
 The binaries can be installed directly from GitHub with `cargo install`, without cloning the repository. Because the repository is a workspace with several crates, the name of the crate to install must be given (in this example, `sdss-db-subset`):
 
 ```console
