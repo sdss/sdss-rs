@@ -101,7 +101,7 @@ JOIN targetdb.observatory obs ON obs.pk = h.observatory_pk";
 const INSERT_DESIGNS_SQL: &str = "
 INSERT INTO targetdb.design
     (design_id, design_mode_label, mugatu_version, run_on, design_version_pk)
-SELECT d.design_id, NULL, d.mugatu_version, to_date(d.run_on, 'YYYY-MM-DD'), $4::bigint
+SELECT d.design_id, $5::text, d.mugatu_version, to_date(d.run_on, 'YYYY-MM-DD'), $4::bigint
 FROM unnest($1::bigint[], $2::text[], $3::text[]) AS d(design_id, mugatu_version, run_on)";
 
 const INSERT_ASSIGNMENTS_SQL: &str = "
@@ -418,6 +418,7 @@ pub fn insert_designs(
     client: &mut impl GenericClient,
     designs: &[(i64, &Design)],
     design_version_pk: Option<i64>,
+    design_mode_label: Option<&str>,
 ) -> anyhow::Result<u64> {
     let ids: Vec<i64> = designs.iter().map(|(id, _)| *id).collect();
     let versions: Vec<Option<&str>> = designs
@@ -428,7 +429,13 @@ pub fn insert_designs(
     client
         .execute(
             INSERT_DESIGNS_SQL,
-            &[&ids, &versions, &run_on, &design_version_pk],
+            &[
+                &ids,
+                &versions,
+                &run_on,
+                &design_version_pk,
+                &design_mode_label,
+            ],
         )
         .context("failed to insert the designs into sdss6db")
 }
@@ -474,6 +481,17 @@ pub fn fields_by_field_id(
             })
         })
         .collect()
+}
+
+/// Whether `targetdb.design_mode` has an entry with this label.
+pub fn design_mode_exists(client: &mut impl GenericClient, label: &str) -> anyhow::Result<bool> {
+    let row = client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM targetdb.design_mode WHERE label = $1::text)",
+            &[&label],
+        )
+        .context("failed to read targetdb.design_mode from sdss6db")?;
+    Ok(row.get(0))
 }
 
 /// The pk of the `targetdb.cadence` with this label (labels are unique), if any.

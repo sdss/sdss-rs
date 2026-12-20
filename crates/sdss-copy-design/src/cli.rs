@@ -31,8 +31,8 @@ use clap::Parser;
 ///
 /// Only `targetdb.design`, `targetdb.assignment` and, with `--field-id`,
 /// `targetdb.design_to_field` are populated. `field` and `design_mode` are not touched
-/// (`design_mode_label` and `assignment_hash` are left NULL; a warning lists the values
-/// to fill in later). The same design and assignments are inserted for each new
+/// (`design_mode_label` is set with `--design-mode`, and `assignment_hash` is left NULL;
+/// a warning lists the values to fill in later). The same design and assignments are inserted for each new
 /// design_id. All the inserts are done in a single transaction.
 ///
 /// WARNING: `--priority` and `--cadence` OVERWRITE the `priority` and `cadence_pk` of
@@ -127,6 +127,11 @@ pub struct Cli {
     /// associated with any field if not set.
     #[arg(long, value_name = "FIELD_ID", requires = "robostrategy_plan")]
     pub field_id: Option<i64>,
+
+    /// The `design_mode_label` of the new designs (e.g. `dark_rm`): a `label` in
+    /// `targetdb.design_mode` in sdss6db. Left NULL if not set.
+    #[arg(long, value_name = "LABEL")]
+    pub design_mode: Option<String>,
 
     /// [OVERWRITES EXISTING ENTRIES] Set `priority` to this value in the `carton_to_target`
     /// entries of the new assignments (including the replaced skies and standards).
@@ -310,6 +315,7 @@ mod tests {
         assert_eq!(cli.new_design_ids[0], 1..=1);
         assert_eq!(cli.xmatch_plan.as_deref(), Some("2.0.2"));
         assert_eq!(cli.robostrategy_plan, None);
+        assert_eq!(cli.design_mode, None);
         assert_eq!(cli.field_id, None);
         assert_eq!((cli.priority, cli.cadence), (None, None));
         assert!(!cli.allow_unmatched && !cli.allow_instrument_mismatch && !cli.dry_run);
@@ -387,10 +393,13 @@ mod tests {
             "5-6",
             "--priority",
             "3",
+            "--design-mode",
+            "dark_rm",
         ])
         .unwrap();
         assert_eq!(cli.input, Some(PathBuf::from("fibres.parquet")));
         assert_eq!((cli.design_id, cli.priority), (None, Some(3)));
+        assert_eq!(cli.design_mode.as_deref(), Some("dark_rm"));
         // Not with a design_id or the matching options.
         assert!(parse_input(&["1", "-i", "f.parquet", "-N", "5"]).is_err());
         assert!(parse_input(&["-i", "f.parquet", "-N", "5", "--sky-cartons", "a"]).is_err());

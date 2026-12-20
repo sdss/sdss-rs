@@ -96,6 +96,10 @@ fn main() -> anyhow::Result<()> {
             Some(label) => Some(cadence_pk(&mut client6, label)?),
             None => None,
         },
+        design_mode_label: match &options.design_mode {
+            Some(label) => Some(design_mode_label(&mut client6, label)?),
+            None => None,
+        },
     };
 
     let (design, outcomes) = match loaded {
@@ -176,6 +180,7 @@ struct Options {
     field_id: Option<i64>,
     priority: Option<i32>,
     cadence: Option<String>,
+    design_mode: Option<String>,
     allow_unmatched: bool,
     match_instrument: bool,
     allow_bright_neighbours: bool,
@@ -232,6 +237,7 @@ impl Options {
             field_id: cli.field_id,
             priority: cli.priority,
             cadence: cli.cadence.clone(),
+            design_mode: cli.design_mode.clone(),
             allow_unmatched: cli.allow_unmatched,
             match_instrument: !cli.allow_instrument_mismatch,
             allow_bright_neighbours: cli.allow_bright_neighbours,
@@ -321,7 +327,7 @@ fn single_catalog_version(plan: &str, ids: &[i64]) -> anyhow::Result<i64> {
 }
 
 /// Rows of sdss6db that the new designs refer to.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Sdss6Refs {
     /// `design.design_version_pk`.
     design_version_pk: Option<i64>,
@@ -331,15 +337,17 @@ struct Sdss6Refs {
     priority: Option<i64>,
     /// `carton_to_target.cadence_pk` of the entries of the new assignments.
     cadence_pk: Option<i64>,
+    /// `design.design_mode_label`.
+    design_mode_label: Option<String>,
 }
 
 /// The values left NULL (or rows not inserted) in sdss6db for the new designs, with the
 /// option that sets them, if any.
 fn unset_values(refs: &Sdss6Refs) -> Vec<&'static str> {
-    let mut values = vec![
-        "design.design_mode_label (NULL)",
-        "design.assignment_hash (NULL)",
-    ];
+    let mut values = vec!["design.assignment_hash (NULL)"];
+    if refs.design_mode_label.is_none() {
+        values.push("design.design_mode_label (NULL; set with --design-mode)");
+    }
     if refs.design_version_pk.is_none() {
         values.push("design.design_version_pk (NULL; set with --robostrategy-plan)");
     }
@@ -349,6 +357,15 @@ fn unset_values(refs: &Sdss6Refs) -> Vec<&'static str> {
         values.push("design_to_field (no entries: the designs have no field; set with --field-id)");
     }
     values
+}
+
+/// Checks that `targetdb.design_mode` has an entry with this label, and returns it.
+fn design_mode_label(client6: &mut Client, label: &str) -> anyhow::Result<String> {
+    if !db::design_mode_exists(client6, label)? {
+        bail!("design mode {label:?} not found in targetdb.design_mode in sdss6db");
+    }
+    log::info!("Using design_mode_label={label}.");
+    Ok(label.to_owned())
 }
 
 /// The pk of the `targetdb.cadence` with this label.
@@ -854,7 +871,12 @@ fn insert(
         .iter()
         .map(|&id| (id, design))
         .collect();
-    let n_designs = db::insert_designs(client6, &designs, refs.design_version_pk)?;
+    let n_designs = db::insert_designs(
+        client6,
+        &designs,
+        refs.design_version_pk,
+        refs.design_mode_label.as_deref(),
+    )?;
     let n_assignments = db::insert_assignments(client6, &rows)?;
     log::debug!("Inserted {n_designs} designs and {n_assignments} assignments.");
     if let Some(field_pk) = refs.field_pk {
@@ -1101,20 +1123,30 @@ mod tests {
 
     #[test]
     fn unset() {
-        let refs = |design_version_pk, field_pk| Sdss6Refs {
-            design_version_pk,
-            field_pk,
-            priority: None,
-            cadence_pk: None,
-        };
-        let values = unset_values(&refs(None, None));
-        assert_eq!(values.len(), 4);
-        assert!(values[2].starts_with("design.design_version_pk"));
-        assert!(values[3].starts_with("design_to_field (no entries"));
+        let none = Sdss6Refs::default();
+        assert_eq!(
+            unset_values(&none),
+            [
+                "design.assignment_hash (NULL)",
+                "design.design_mode_label (NULL; set with --design-mode)",
+                "design.design_version_pk (NULL; set with --robostrategy-plan)",
+                "design_to_field (no entries: the designs have no field; set with --field-id)",
+            ]
+        );
 
-        let values = unset_values(&refs(Some(347), Some(2)));
-        assert_eq!(values.len(), 3);
-        assert!(values[2].starts_with("design_to_field.exposure"));
+        let all = Sdss6Refs {
+            design_version_pk: Some(347),
+            field_pk: Some(2),
+            design_mode_label: Some("dark_rm".into()),
+            ..Sdss6Refs::default()
+        };
+        assert_eq!(
+            unset_values(&all),
+            [
+                "design.assignment_hash (NULL)",
+                "design_to_field.exposure and design_to_field.field_exposure (NULL)",
+            ]
+        );
     }
 
     #[test]
