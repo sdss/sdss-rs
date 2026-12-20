@@ -1,0 +1,25 @@
+[package]
+name = "sdss-copy-design"
+version = "0.1.0-alpha.0"
+description = "Copy SDSS-V designs from sdss5db to sdss6db, matching their targets to the SDSS-VI catalogue."
+readme = "README.md"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sdss-copy-design"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+log = { workspace = true }
+parquet = { workspace = true, features = ["snap", "zstd"] }
+sdss-db = { workspace = true }
+simplelog = { workspace = true }
+
+[lints]
+workspace = true
