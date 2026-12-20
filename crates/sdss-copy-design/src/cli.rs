@@ -32,7 +32,8 @@ use clap::Parser;
 /// Only `targetdb.design`, `targetdb.assignment` and, with `--field-id`,
 /// `targetdb.design_to_field` are populated. `field` and `design_mode` are not touched
 /// (`design_mode_label` is set with `--design-mode`; a warning lists the values to fill
-/// in later). `mugatu_version` is left NULL. The same design and assignments are inserted
+/// in later). `assignment_hash` is computed from the new assignments as mugatu does.
+/// `mugatu_version` is left NULL. The same design and assignments are inserted
 /// for each new design_id. All the inserts are done in a single transaction.
 ///
 /// WARNING: `--priority` and `--cadence` OVERWRITE the `priority` and `cadence_pk` of

@@ -1382,6 +1382,7 @@ dependencies = [
  "anyhow",
  "clap",
  "log",
+ "md-5",
  "parquet",
  "sdss-db",
  "simplelog",

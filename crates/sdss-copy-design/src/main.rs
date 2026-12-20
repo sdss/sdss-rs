@@ -3,6 +3,7 @@
 
 mod cli;
 mod db;
+mod hash;
 mod load;
 mod model;
 mod report;
@@ -906,11 +907,18 @@ fn insert(
         .iter()
         .map(|&id| (id, design))
         .collect();
+    // The same for all the copies, which have the same assignments.
+    let assignment_hash = hash::assignment_hash(outcomes.iter().filter_map(|outcome| {
+        let new = outcome.new.as_ref()?;
+        Some((outcome.fibre.holeid.as_str(), new.c2t.pk))
+    }));
+    log::debug!("Using assignment_hash={assignment_hash}.");
     let n_designs = db::insert_designs(
         client6,
         &designs,
         refs.design_version_pk,
         refs.design_mode_label.as_deref(),
+        &assignment_hash,
     )?;
     let n_assignments = db::insert_assignments(client6, &rows)?;
     log::debug!("Inserted {n_designs} designs and {n_assignments} assignments.");

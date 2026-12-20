@@ -100,8 +100,8 @@ JOIN targetdb.observatory obs ON obs.pk = h.observatory_pk";
 
 const INSERT_DESIGNS_SQL: &str = "
 INSERT INTO targetdb.design
-    (design_id, design_mode_label, run_on, design_version_pk)
-SELECT d.design_id, $4::text, to_date(d.run_on, 'YYYY-MM-DD'), $3::bigint
+    (design_id, design_mode_label, run_on, design_version_pk, assignment_hash)
+SELECT d.design_id, $4::text, to_date(d.run_on, 'YYYY-MM-DD'), $3::bigint, $5::text::uuid
 FROM unnest($1::bigint[], $2::text[]) AS d(design_id, run_on)";
 
 const INSERT_ASSIGNMENTS_SQL: &str = "
@@ -411,19 +411,26 @@ pub fn instruments(client: &mut impl GenericClient) -> anyhow::Result<HashMap<St
         .collect()
 }
 
-/// Inserts the designs, with their new design_id.
+/// Inserts the designs, with their new design_id. `assignment_hash` is a UUID string.
 pub fn insert_designs(
     client: &mut impl GenericClient,
     designs: &[(i64, &Design)],
     design_version_pk: Option<i64>,
     design_mode_label: Option<&str>,
+    assignment_hash: &str,
 ) -> anyhow::Result<u64> {
     let ids: Vec<i64> = designs.iter().map(|(id, _)| *id).collect();
     let run_on: Vec<Option<&str>> = designs.iter().map(|(_, d)| d.run_on.as_deref()).collect();
     client
         .execute(
             INSERT_DESIGNS_SQL,
-            &[&ids, &run_on, &design_version_pk, &design_mode_label],
+            &[
+                &ids,
+                &run_on,
+                &design_version_pk,
+                &design_mode_label,
+                &assignment_hash,
+            ],
         )
         .context("failed to insert the designs into sdss6db")
 }

@@ -17,6 +17,7 @@ path = "src/main.rs"
 anyhow = { workspace = true }
 clap = { workspace = true }
 log = { workspace = true }
+md-5 = { workspace = true }
 parquet = { workspace = true, features = ["snap", "zstd"] }
 sdss-db = { workspace = true }
 simplelog = { workspace = true }
