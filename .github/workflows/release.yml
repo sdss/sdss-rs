@@ -1,0 +1,168 @@
+name: Release
+
+# Crates are tagged independently as `<crate-name>-<version>` (see AGENTS.md).
+# A tag is matched against the name and version of every crate in the workspace
+# at the tagged commit, so it must equal the version in the crate's Cargo.toml.
+# All the crate tags that point to the same commit are released in the same run,
+# and crates that already have a release are skipped, so pushing several tags
+# at once (each of which starts a run) releases each crate exactly once.
+on:
+  push:
+    tags:
+      - "*"
+
+# Serialise the runs for the same commit so that a later run sees the releases
+# created by an earlier one and skips them.
+concurrency:
+  group: release-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: Find tagged crates
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      releases: ${{ steps.plan.outputs.releases }}
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Find tagged crates
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIGGER_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # Name, version and binaries of every crate in the workspace.
+          crates=$(cargo metadata --no-deps --format-version 1 --locked | jq -c '
+            [.packages[] | {
+              crate: .name,
+              version: .version,
+              bins: [.targets[] | select(.kind | index("bin")) | .name] | join(",")
+            }]')
+
+          # Tags that point to the tagged commit. Annotated tags are listed
+          # twice by ls-remote, the second time peeled (`^{}`) to the commit.
+          sha=$(git rev-parse HEAD)
+          tags=$(git ls-remote --tags origin \
+            | awk -v sha="$sha" '$1 == sha { sub("^refs/tags/", "", $2); sub("\\^\\{\\}$", "", $2); print $2 }' \
+            | sort -u)
+          echo "Tags at $sha:"
+          echo "$tags"
+
+          # A tag that looks like a crate tag but does not match the version
+          # in Cargo.toml is most likely a mistake.
+          prefix=$(jq -r --arg tag "$TRIGGER_TAG" '
+            .[] | (.crate + "-") as $p | select($tag != $p + .version)
+            | select($tag | startswith($p) and (ltrimstr($p) | test("^v?[0-9]"))) | .crate' <<<"$crates")
+          if [[ -n "$prefix" ]]; then
+            version=$(jq -r --arg crate "$prefix" '.[] | select(.crate == $crate) | .version' <<<"$crates")
+            echo "::error::Tag $TRIGGER_TAG does not match the version of $prefix in Cargo.toml ($version)."
+            exit 1
+          fi
+
+          releases='[]'
+          for tag in $tags; do
+            entry=$(jq -c --arg tag "$tag" '[.[] | select(.crate + "-" + .version == $tag) | . + {tag: $tag}]' <<<"$crates")
+            count=$(jq length <<<"$entry")
+            if [[ "$count" -eq 0 ]]; then
+              echo "Tag $tag does not match any crate, skipping."
+              continue
+            elif [[ "$count" -gt 1 ]]; then
+              echo "::error::Tag $tag matches more than one crate."
+              exit 1
+            fi
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release $tag already exists, skipping."
+              continue
+            fi
+            echo "Releasing $tag."
+            releases=$(jq -c --argjson entry "$entry" '. + $entry' <<<"$releases")
+          done
+
+          if [[ "$releases" == '[]' ]]; then
+            echo "::notice::No crates to release for tag $TRIGGER_TAG."
+          fi
+
+          # One build per binary crate and target.
+          builds=$(jq -c '
+            [.[] | select(.bins != "") as $r
+             | {target: "x86_64-unknown-linux-gnu", os: "ubuntu-22.04"},
+               {target: "aarch64-unknown-linux-gnu", os: "ubuntu-22.04-arm"},
+               {target: "x86_64-apple-darwin", os: "macos-15-intel"},
+               {target: "aarch64-apple-darwin", os: "macos-latest"}
+             | $r + .]' <<<"$releases")
+
+          echo "releases=$releases" >>"$GITHUB_OUTPUT"
+          echo "builds=$builds" >>"$GITHUB_OUTPUT"
+
+  release:
+    name: Release ${{ matrix.tag }}
+    needs: plan
+    if: needs.plan.outputs.releases != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.releases) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ matrix.tag }}
+
+      - name: Create release
+        uses: taiki-e/create-gh-release-action@v1
+        with:
+          ref: refs/tags/${{ matrix.tag }}
+          title: ${{ matrix.crate }} ${{ matrix.version }}
+          changelog: crates/${{ matrix.crate }}/CHANGELOG.md
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  build:
+    name: Build ${{ matrix.tag }} (${{ matrix.target }})
+    needs: [plan, release]
+    if: needs.plan.outputs.builds != '[]'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    env:
+      # Overrides `target-cpu=native` from .cargo/config.toml, so that the
+      # binaries run on any CPU of the target architecture.
+      RUSTFLAGS: ""
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ matrix.tag }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build and upload binaries
+        uses: taiki-e/upload-rust-binary-action@v1
+        with:
+          ref: refs/tags/${{ matrix.tag }}
+          package: ${{ matrix.crate }}
+          bin: ${{ matrix.bins }}
+          target: ${{ matrix.target }}
+          archive: $tag-$target
+          locked: true
+          checksum: sha256
+          token: ${{ secrets.GITHUB_TOKEN }}

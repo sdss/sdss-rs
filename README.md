@@ -38,6 +38,12 @@ cargo install --locked --git https://github.com/sdss/sdss-rs --tag <tag> --profi
 
 To uninstall a binary, run `cargo uninstall <crate>` (with the same `--root`, if one was used).
 
+Prebuilt binaries for Linux and macOS (x86_64 and arm64) are also attached to the [GitHub release](https://github.com/sdss/sdss-rs/releases) of each tagged version of a command-line tool, together with their SHA256 checksums.
+
+## Releasing
+
+Each crate is tagged independently as `<crate-name>-<version>`, where `<version>` must match the version in the crate's `Cargo.toml` and have a `## <version> - <date>` section in its `CHANGELOG.md`. Pushing the tag runs the [release workflow](.github/workflows/release.yml), which creates a GitHub release named `<crate-name> <version>` with the notes from the changelog and, for binary crates, builds and uploads the binaries. All the crate tags that point to the same commit are released together, and crates that already have a release are skipped. Versions with a pre-release suffix (e.g. `0.2.0-alpha.1`) are marked as pre-releases.
+
 ## Layout
 
 ```text
