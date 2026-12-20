@@ -119,6 +119,9 @@ jobs:
         uses: taiki-e/create-gh-release-action@v1
         with:
           ref: refs/tags/${{ matrix.tag }}
+          # The tags are `<crate-name>-<version>`, which the action only accepts with
+          # the crate name as the prefix.
+          prefix: ${{ matrix.crate }}
           title: ${{ matrix.crate }} ${{ matrix.version }}
           changelog: crates/${{ matrix.crate }}/CHANGELOG.md
           token: ${{ secrets.GITHUB_TOKEN }}
