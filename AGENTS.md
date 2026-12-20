@@ -30,7 +30,7 @@ There are two kinds of crates: library crates, which provide shared functionalit
 - Functionality shared by several crates belongs in a library crate, not duplicated in the binaries.
 - When a change affects the usage of a crate, update its `README.md`.
 
-<!-- ### Maintaining the CHANGELOG.md files
+### Maintaining the CHANGELOG.md files
 
 - Each crate has its own `CHANGELOG.md` in its directory (`crates/<crate-name>/CHANGELOG.md`). Only update the changelogs of the crates affected by a change. Create the file if it does not exist yet.
 - The CHANGELOG file is a Markdown file in which the second level header is the release version, in the format `## <version> - <release-date>`. Possible subsections are:
@@ -42,21 +42,24 @@ There are two kinds of crates: library crates, which provide shared functionalit
 - Changes to the currently untagged version go under `## Next release`.
 - When opening a PR for a change, the change must be preceded by a link to the PR in the format `- #<PR-number>: <text describing the change>`.
 - If a PR has multiple changes in the same subsection, list the PR once, as `- #<PR-number>:`, followed by a nested list with one sub-item per change, instead of repeating the PR for each change.
+- When a change streams from a PR, only include a short paragraph with the main changes, do not include a very long description summarizing the PR.
 - Keep items with PR numbers on top and ordered by PR.
-- Always keep the Markdown files properly formatted and linted. -->
+- Always keep the Markdown files properly formatted and linted.
 
 ### Markdown
 
 - Lint and format markdown files using common rules like [these](https://github.com/markdownlint/markdownlint/blob/main/docs/RULES.md).
 - Do not hard-wrap lines: write each paragraph and list item on a single line. For this reason, the line length rule (MD013) is disabled.
 - Write tables in the compact style: separate cells with a pipe surrounded by spaces, do not pad cells to align the columns, and use `| --- |` for the separator row, not dashes as long as the column.
-- If `markdownlint` is not installed, run it with `npx` (requires Node.js), which downloads it on the fly without installing it:
+- If `markdownlint` is not installed, run it with `npx` (requires Node.js) if present, which downloads it on the fly without installing it:
 
   ```console
   npx -y markdownlint-cli --ignore target --disable MD013 -- '**/*.md'
   ```
 
   Add `--fix` to fix the issues that can be fixed automatically, and check the remaining ones by hand. To lint only some files, pass them instead of `'**/*.md'`.
+
+  Otherwise, use [these rules](https://github.com/markdownlint/markdownlint/blob/main/docs/RULES.md) to the best of your ability.
 
 ### Tagging
 
