@@ -533,19 +533,33 @@ pub fn update_carton_to_targets(
         .context("failed to update targetdb.carton_to_target in sdss6db")
 }
 
-/// Associates each design with the field, with NULL `exposure` and `field_exposure`.
+/// The distinct non-NULL `exposure`s of the `design_to_field` entries of the field.
+pub fn field_exposures(client: &mut impl GenericClient, field_pk: i64) -> anyhow::Result<Vec<i64>> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT exposure::bigint FROM targetdb.design_to_field \
+             WHERE field_pk = $1::bigint AND exposure IS NOT NULL ORDER BY 1",
+            &[&field_pk],
+        )
+        .context("failed to read targetdb.design_to_field from sdss6db")?;
+    rows.iter().map(|row| get(row, "exposure")).collect()
+}
+
+/// Associates each design with the field, with its exposure as both `exposure` and
+/// `field_exposure`. `entries` are (design_id, exposure) pairs.
 pub fn insert_design_to_field(
     client: &mut impl GenericClient,
-    design_ids: &[i64],
+    entries: &[(i64, i64)],
     field_pk: i64,
 ) -> anyhow::Result<u64> {
+    let (design_ids, exposures): (Vec<i64>, Vec<i64>) = entries.iter().copied().unzip();
     client
         .execute(
             "INSERT INTO targetdb.design_to_field \
                  (design_id, field_pk, exposure, field_exposure) \
-             SELECT design_id, $2::bigint, NULL, NULL \
-             FROM unnest($1::bigint[]) AS design_id",
-            &[&design_ids, &field_pk],
+             SELECT design_id, $3::bigint, exposure, exposure \
+             FROM unnest($1::bigint[], $2::bigint[]) AS t(design_id, exposure)",
+            &[&design_ids, &exposures, &field_pk],
         )
         .context("failed to insert into targetdb.design_to_field in sdss6db")
 }

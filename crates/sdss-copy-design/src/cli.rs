@@ -123,10 +123,24 @@ pub struct Cli {
 
     /// The `targetdb.field` field_id of the new designs. Each new design is associated
     /// with the field of this field_id and the version of `--robostrategy-plan` (required)
-    /// in `targetdb.design_to_field`, with NULL `exposure` and `field_exposure`. Not
-    /// associated with any field if not set.
+    /// in `targetdb.design_to_field`, with the `exposure` and `field_exposure` of
+    /// `--exposure`. Not associated with any field if not set.
     #[arg(long, value_name = "FIELD_ID", requires = "robostrategy_plan")]
     pub field_id: Option<i64>,
+
+    /// The `exposure` and `field_exposure` in `targetdb.design_to_field` of the new
+    /// designs, one per new design_id and in the same order: single exposures or inclusive
+    /// ranges (e.g. `0-5`). Repeat the option or separate them with commas. If not set,
+    /// the new designs get consecutive exposures after the largest exposure of the field
+    /// (from 0 if the field has no designs). Requires `--field-id`.
+    #[arg(
+        long,
+        value_name = "EXPOSURES",
+        value_delimiter = ',',
+        value_parser = parse_exposure_range,
+        requires = "field_id"
+    )]
+    pub exposure: Option<Vec<RangeInclusive<i64>>>,
 
     /// The `design_mode_label` of the new designs (e.g. `dark_rm`): a `label` in
     /// `targetdb.design_mode` in sdss6db. Left NULL if not set.
@@ -254,11 +268,25 @@ pub struct Cli {
 
 /// Parses a design_id (`100`) or an inclusive range of design_ids (`100-200`).
 fn parse_id_range(value: &str) -> Result<RangeInclusive<i64>, String> {
+    parse_range(value, "design_id", 1)
+}
+
+/// Parses an exposure (`3`) or an inclusive range of exposures (`0-5`).
+fn parse_exposure_range(value: &str) -> Result<RangeInclusive<i64>, String> {
+    parse_range(value, "exposure", 0)
+}
+
+/// Parses an integer (`100`) or an inclusive range of integers (`100-200`), all at least
+/// `min` (0 or more), called `name` in the errors.
+fn parse_range(value: &str, name: &str, min: i64) -> Result<RangeInclusive<i64>, String> {
     let parse = |id: &str| -> Result<i64, String> {
         match id.trim().parse::<i64>() {
-            Ok(id) if id > 0 => Ok(id),
+            Ok(id) if id >= min => Ok(id),
+            _ if min == 0 => Err(format!(
+                "invalid {name} {id:?}: must be a non-negative integer"
+            )),
             _ => Err(format!(
-                "invalid design_id {id:?}: must be a positive integer"
+                "invalid {name} {id:?}: must be a positive integer"
             )),
         }
     };
@@ -317,6 +345,7 @@ mod tests {
         assert_eq!(cli.robostrategy_plan, None);
         assert_eq!(cli.design_mode, None);
         assert_eq!(cli.field_id, None);
+        assert_eq!(cli.exposure, None);
         assert_eq!((cli.priority, cli.cadence), (None, None));
         assert!(!cli.allow_unmatched && !cli.allow_instrument_mismatch && !cli.dry_run);
         assert!(!cli.allow_bright_neighbours);
@@ -360,6 +389,11 @@ mod tests {
         for bad in ["", "x", "0", "5-3", "1-", "-3", "1-2-3", "1.5"] {
             assert!(parse_id_range(bad).is_err(), "{bad}");
         }
+        assert_eq!(parse_exposure_range("0"), Ok(0..=0));
+        assert_eq!(parse_exposure_range("0-3"), Ok(0..=3));
+        for bad in ["", "x", "-1", "5-3", "1-", "1.5"] {
+            assert!(parse_exposure_range(bad).is_err(), "{bad}");
+        }
         // Only one source design.
         assert!(parse(&["1", "2", "-N", "3"]).is_err());
     }
@@ -379,6 +413,23 @@ mod tests {
         .unwrap();
         assert_eq!(cli.field_id, Some(210145));
         assert_eq!(cli.robostrategy_plan.as_deref(), Some("taurus-3"));
+    }
+
+    #[test]
+    fn exposure() {
+        let field = ["--field-id", "210145", "--robostrategy-plan", "taurus-3"];
+        let cli = parse(
+            &[
+                &["1", "-N", "2-5", "--exposure", "0,3-4", "--exposure", "9"][..],
+                &field,
+            ]
+            .concat(),
+        )
+        .unwrap();
+        assert_eq!(cli.exposure, Some(vec![0..=0, 3..=4, 9..=9]));
+        // Requires --field-id.
+        assert!(parse(&["1", "-N", "2", "--exposure", "0"]).is_err());
+        assert!(parse(&[&["1", "-N", "2", "--exposure", "-1"][..], &field].concat()).is_err());
     }
 
     #[test]

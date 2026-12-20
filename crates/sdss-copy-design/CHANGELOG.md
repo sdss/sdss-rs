@@ -5,3 +5,4 @@
 ### 🚀 New
 
 - #1: Initial version of `sdss-copy-design`, which copies an SDSS-V design from `sdss5db.targetdb` to `sdss6db.targetdb` under one or more new design_ids, matching its targets to the SDSS-VI catalogue through `catalogdb.sdss_id_flat`, optionally replacing skies and standards by position, and writing the assignments to a Parquet file that can be loaded again with `--input`.
+- Added `--exposure` to set `exposure` and `field_exposure` of the new designs in `targetdb.design_to_field`. Without it, the new designs get consecutive exposures after the largest exposure of the field, instead of NULL.

@@ -179,6 +179,9 @@ struct Options {
     xmatch_plan: Option<String>,
     robostrategy_plan: Option<String>,
     field_id: Option<i64>,
+    /// The `design_to_field` exposures of the new designs, one per new design_id. `None`
+    /// to number them after the largest exposure of the field.
+    exposures: Option<Vec<i64>>,
     priority: Option<i32>,
     cadence: Option<String>,
     design_mode: Option<String>,
@@ -195,6 +198,22 @@ impl Options {
         let new_design_ids: Vec<i64> = cli.new_design_ids.iter().cloned().flatten().collect();
         if let Some(id) = first_duplicate(&new_design_ids) {
             bail!("the new design_ids contain duplicates ({id})");
+        }
+        let exposures: Option<Vec<i64>> = cli
+            .exposure
+            .as_ref()
+            .map(|ranges| ranges.iter().cloned().flatten().collect());
+        if let Some(exposures) = &exposures {
+            if exposures.len() != new_design_ids.len() {
+                bail!(
+                    "--exposure has {} exposures, but there are {} new design_ids",
+                    exposures.len(),
+                    new_design_ids.len()
+                );
+            }
+            if let Some(exposure) = first_duplicate(exposures) {
+                bail!("the exposures contain duplicates ({exposure})");
+            }
         }
         for (name, distance) in [
             ("--sky-max-distance", cli.sky_max_distance),
@@ -236,6 +255,7 @@ impl Options {
             xmatch_plan: cli.xmatch_plan.clone(),
             robostrategy_plan: cli.robostrategy_plan.clone(),
             field_id: cli.field_id,
+            exposures,
             priority: cli.priority,
             cadence: cli.cadence.clone(),
             design_mode: cli.design_mode.clone(),
@@ -352,12 +372,23 @@ fn unset_values(refs: &Sdss6Refs) -> Vec<&'static str> {
     if refs.design_version_pk.is_none() {
         values.push("design.design_version_pk (NULL; set with --robostrategy-plan)");
     }
-    if refs.field_pk.is_some() {
-        values.push("design_to_field.exposure and design_to_field.field_exposure (NULL)");
-    } else {
+    if refs.field_pk.is_none() {
         values.push("design_to_field (no entries: the designs have no field; set with --field-id)");
     }
     values
+}
+
+/// The `design_to_field` exposures of the new designs, in the order of the new design_ids:
+/// those of `--exposure`, or else consecutive exposures after the largest of the
+/// `existing` exposures of the field (from 0 if there are none).
+fn design_exposures(options: &Options, existing: &[i64]) -> Vec<i64> {
+    match &options.exposures {
+        Some(exposures) => exposures.clone(),
+        None => {
+            let first = existing.iter().max().map_or(0, |max| max + 1);
+            (first..).take(options.new_design_ids.len()).collect()
+        }
+    }
 }
 
 /// Checks that `targetdb.design_mode` has an entry with this label, and returns it.
@@ -884,7 +915,30 @@ fn insert(
     let n_assignments = db::insert_assignments(client6, &rows)?;
     log::debug!("Inserted {n_designs} designs and {n_assignments} assignments.");
     if let Some(field_pk) = refs.field_pk {
-        let n = db::insert_design_to_field(client6, &options.new_design_ids, field_pk)?;
+        let existing = db::field_exposures(client6, field_pk)?;
+        let exposures = design_exposures(options, &existing);
+        let used: Vec<i64> = exposures
+            .iter()
+            .copied()
+            .filter(|exposure| existing.contains(exposure))
+            .collect();
+        if !used.is_empty() {
+            log::warn!(
+                "Exposures already used by other designs of the field: {}.",
+                format_ids(&used)
+            );
+        }
+        log::info!(
+            "Using exposure and field_exposure {} in design_to_field.",
+            format_ids(&exposures)
+        );
+        let entries: Vec<(i64, i64)> = options
+            .new_design_ids
+            .iter()
+            .copied()
+            .zip(exposures)
+            .collect();
+        let n = db::insert_design_to_field(client6, &entries, field_pk)?;
         log::debug!("Inserted {n} design_to_field entries.");
     }
 
@@ -1143,10 +1197,27 @@ mod tests {
             design_mode_label: Some("dark_rm".into()),
             ..Sdss6Refs::default()
         };
-        assert_eq!(
-            unset_values(&all),
-            ["design_to_field.exposure and design_to_field.field_exposure (NULL)"]
-        );
+        assert!(unset_values(&all).is_empty());
+    }
+
+    #[test]
+    fn exposures() {
+        let field = ["--field-id", "210145", "--robostrategy-plan", "taurus-3"];
+        let with = |args: &[&str]| options(&[args, &field].concat());
+
+        let opts = with(&["5", "-N", "10-12", "--exposure", "4,0-1"]).unwrap();
+        assert_eq!(opts.exposures, Some(vec![4, 0, 1]));
+        assert_eq!(design_exposures(&opts, &[0, 1, 2]), [4, 0, 1]);
+        // One exposure per new design_id, without duplicates.
+        assert!(with(&["5", "-N", "10-12", "--exposure", "0-1"]).is_err());
+        assert!(with(&["5", "-N", "10-12", "--exposure", "0-3"]).is_err());
+        assert!(with(&["5", "-N", "10-12", "--exposure", "0-1,1"]).is_err());
+
+        // After the largest exposure of the field, or from 0.
+        let opts = with(&["5", "-N", "10-12"]).unwrap();
+        assert_eq!(opts.exposures, None);
+        assert_eq!(design_exposures(&opts, &[]), [0, 1, 2]);
+        assert_eq!(design_exposures(&opts, &[0, 5, 2]), [6, 7, 8]);
     }
 
     #[test]
