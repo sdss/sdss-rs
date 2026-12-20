@@ -146,7 +146,6 @@ impl Column {
 /// loaded with `--input`.
 pub const COLUMNS: &[&str] = &[
     "design_id",
-    "mugatu_version",
     "run_on",
     "assignment_pk",
     "holeid",
@@ -187,13 +186,6 @@ fn columns(design: &Design, outcomes: &[Outcome]) -> Vec<Column> {
             outcomes,
             |o| Some(o.fibre.design_id),
             Int64,
-        ),
-        Column::new(
-            "mugatu_version",
-            false,
-            outcomes,
-            |_: &Outcome| design.mugatu_version.clone(),
-            Text,
         ),
         Column::new(
             "run_on",
@@ -471,7 +463,6 @@ mod tests {
         let file = std::fs::File::create(&path).unwrap();
         let design = Design {
             design_id: 1001,
-            mugatu_version: Some("1.2.3".into()),
             run_on: None,
         };
         write_parquet(file, &design, &outcomes()[..3]).unwrap();
@@ -500,10 +491,6 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(get(0, "design_id"), Field::Long(1001));
-        assert_eq!(
-            get(2, "mugatu_version"),
-            Field::Str("1.2.3".into())
-        );
         assert_eq!(get(2, "run_on"), Field::Null);
         assert_eq!(get(0, "holeid"), Field::Str("R0C1".into()));
         assert_eq!(get(0, "ra"), Field::Double(10.5));

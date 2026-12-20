@@ -13,7 +13,7 @@ use sdss_db::postgres::{GenericClient, Row};
 use crate::model::{Category, Fibre};
 
 const SDSS5_DESIGN_QUERY: &str = "
-SELECT design_id::bigint, mugatu_version::text, to_char(run_on, 'YYYY-MM-DD') AS run_on
+SELECT design_id::bigint, to_char(run_on, 'YYYY-MM-DD') AS run_on
 FROM targetdb.design
 WHERE design_id = ANY($1::bigint[])
 ORDER BY design_id";
@@ -100,9 +100,9 @@ JOIN targetdb.observatory obs ON obs.pk = h.observatory_pk";
 
 const INSERT_DESIGNS_SQL: &str = "
 INSERT INTO targetdb.design
-    (design_id, design_mode_label, mugatu_version, run_on, design_version_pk)
-SELECT d.design_id, $5::text, d.mugatu_version, to_date(d.run_on, 'YYYY-MM-DD'), $4::bigint
-FROM unnest($1::bigint[], $2::text[], $3::text[]) AS d(design_id, mugatu_version, run_on)";
+    (design_id, design_mode_label, run_on, design_version_pk)
+SELECT d.design_id, $4::text, to_date(d.run_on, 'YYYY-MM-DD'), $3::bigint
+FROM unnest($1::bigint[], $2::text[]) AS d(design_id, run_on)";
 
 const INSERT_ASSIGNMENTS_SQL: &str = "
 INSERT INTO targetdb.assignment (carton_to_target_pk, hole_pk, instrument_pk, design_id)
@@ -130,7 +130,6 @@ fn get<'a, T: FromSql<'a>>(row: &'a Row, column: &str) -> anyhow::Result<T> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Design {
     pub design_id: i64,
-    pub mugatu_version: Option<String>,
     /// `run_on` as text (`YYYY-MM-DD`), cast back to a date on insert.
     pub run_on: Option<String>,
 }
@@ -146,7 +145,6 @@ pub fn sdss5_designs(
         .map(|row| {
             Ok(Design {
                 design_id: get(row, "design_id")?,
-                mugatu_version: get(row, "mugatu_version")?,
                 run_on: get(row, "run_on")?,
             })
         })
@@ -421,21 +419,11 @@ pub fn insert_designs(
     design_mode_label: Option<&str>,
 ) -> anyhow::Result<u64> {
     let ids: Vec<i64> = designs.iter().map(|(id, _)| *id).collect();
-    let versions: Vec<Option<&str>> = designs
-        .iter()
-        .map(|(_, d)| d.mugatu_version.as_deref())
-        .collect();
     let run_on: Vec<Option<&str>> = designs.iter().map(|(_, d)| d.run_on.as_deref()).collect();
     client
         .execute(
             INSERT_DESIGNS_SQL,
-            &[
-                &ids,
-                &versions,
-                &run_on,
-                &design_version_pk,
-                &design_mode_label,
-            ],
+            &[&ids, &run_on, &design_version_pk, &design_mode_label],
         )
         .context("failed to insert the designs into sdss6db")
 }

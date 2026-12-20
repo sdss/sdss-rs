@@ -345,7 +345,7 @@ struct Sdss6Refs {
 /// The values left NULL (or rows not inserted) in sdss6db for the new designs, with the
 /// option that sets them, if any.
 fn unset_values(refs: &Sdss6Refs) -> Vec<&'static str> {
-    let mut values = vec!["design.assignment_hash (NULL)"];
+    let mut values = Vec::new();
     if refs.design_mode_label.is_none() {
         values.push("design.design_mode_label (NULL; set with --design-mode)");
     }
@@ -856,15 +856,18 @@ fn insert(
         .collect::<anyhow::Result<Vec<_>>>()?;
     let rows = copy_assignments(&assignments, &options.new_design_ids);
 
-    log::warn!(
-        "Values that will be left unset in sdss6db for the new designs, to be filled in \
-         later if needed:\n{}",
-        unset_values(refs)
-            .iter()
-            .map(|value| format!("  - {value}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
+    let unset = unset_values(refs);
+    if !unset.is_empty() {
+        log::warn!(
+            "Values that will be left unset in sdss6db for the new designs, to be filled in \
+             later if needed:\n{}",
+            unset
+                .iter()
+                .map(|value| format!("  - {value}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
 
     log::debug!("Inserting the designs into sdss6db.");
     let designs: Vec<(i64, &Design)> = options
@@ -1128,7 +1131,6 @@ mod tests {
         assert_eq!(
             unset_values(&none),
             [
-                "design.assignment_hash (NULL)",
                 "design.design_mode_label (NULL; set with --design-mode)",
                 "design.design_version_pk (NULL; set with --robostrategy-plan)",
                 "design_to_field (no entries: the designs have no field; set with --field-id)",
@@ -1143,10 +1145,7 @@ mod tests {
         };
         assert_eq!(
             unset_values(&all),
-            [
-                "design.assignment_hash (NULL)",
-                "design_to_field.exposure and design_to_field.field_exposure (NULL)",
-            ]
+            ["design_to_field.exposure and design_to_field.field_exposure (NULL)"]
         );
     }
 

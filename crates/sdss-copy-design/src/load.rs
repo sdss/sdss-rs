@@ -152,7 +152,6 @@ impl Fields<'_> {
     fn parse(&self) -> anyhow::Result<(Design, Outcome)> {
         let design = Design {
             design_id: self.i64("design_id")?,
-            mugatu_version: self.opt_str("mugatu_version")?,
             run_on: self.opt_str("run_on")?,
         };
 
@@ -217,7 +216,6 @@ mod tests {
     fn design() -> Design {
         Design {
             design_id: 781874,
-            mugatu_version: Some("2.2.0".into()),
             run_on: Some("2023-05-01".into()),
         }
     }
