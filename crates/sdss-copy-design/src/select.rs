@@ -1,8 +1,9 @@
 //! Selection of the new `carton_to_target` entry of each fibre, without database access.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::db::{Candidate, CartonToTarget, Nearby};
+use crate::db::{Candidate, CartonToTarget, CatalogidMatch, Nearby};
 use crate::model::{Category, Fibre};
 
 /// Result of [`select_carton_to_target`].
@@ -17,24 +18,29 @@ pub struct Selection<'a> {
 }
 
 /// Selects a `carton_to_target` entry for each fibre, among the entries of the sdss6
-/// catalogids matched to its catalogid (`matches`, pairs of sdss5 and sdss6
-/// catalogids).
+/// catalogids matched to its catalogid (`matches`).
 ///
 /// If `science_cartons` is given, the candidates of science fibres are restricted to
 /// entries in those cartons. If `match_instrument` is true, the candidates are restricted
 /// to entries with the same instrument as the fibre. Otherwise those are preferred, but
-/// entries for a different instrument are used if there are no others. Among the
-/// preferred candidates, the entry with the highest pk is selected.
+/// entries for a different instrument are used if there are no others. Then entries of
+/// the sdss6 catalogids matched through the lowest `rank` of the sdss5 catalogid in the
+/// `sdss_id` are preferred (rank 1 first, unknown ranks last). Among the remaining
+/// candidates, the entry with the highest pk is selected.
 pub fn select_carton_to_target<'a>(
     fibres: &[&'a Fibre],
-    matches: &[(i64, i64)],
+    matches: &[CatalogidMatch],
     c2t: &[CartonToTarget],
     match_instrument: bool,
     science_cartons: Option<&[String]>,
 ) -> Selection<'a> {
-    let mut new_catalogids: HashMap<i64, Vec<i64>> = HashMap::new();
-    for &(old, new) in matches {
-        new_catalogids.entry(old).or_default().push(new);
+    // The new catalogids of each sdss5 catalogid, with their rank.
+    let mut new_catalogids: HashMap<i64, Vec<(i64, i32)>> = HashMap::new();
+    for m in matches {
+        new_catalogids
+            .entry(m.catalogid)
+            .or_default()
+            .push((m.new_catalogid, m.rank.unwrap_or(i32::MAX)));
     }
     let mut c2t_by_catalogid: HashMap<i64, Vec<&CartonToTarget>> = HashMap::new();
     for entry in c2t {
@@ -55,16 +61,24 @@ pub fn select_carton_to_target<'a>(
             fibre.category != Category::Science
                 || science_cartons.is_none_or(|cartons| cartons.contains(&entry.carton))
         };
-        // (instrument mismatch, entry); same instrument first, then the highest pk.
+        // (instrument mismatch, rank, entry); same instrument first, then the lowest
+        // rank, then the highest pk.
         let best = new_catalogids
             .get(&fibre.catalogid)
             .into_iter()
             .flatten()
-            .flat_map(|new| c2t_by_catalogid.get(new).into_iter().flatten())
-            .map(|entry| (entry.instrument != fibre.instrument, *entry))
-            .filter(|(mismatch, entry)| !(match_instrument && *mismatch) && allowed_carton(entry))
-            .max_by_key(|(mismatch, entry)| (!mismatch, entry.pk));
-        let Some((mismatch, entry)) = best else {
+            .flat_map(|&(new, rank)| {
+                c2t_by_catalogid
+                    .get(&new)
+                    .into_iter()
+                    .flatten()
+                    .map(move |entry| (entry.instrument != fibre.instrument, rank, *entry))
+            })
+            .filter(|(mismatch, _, entry)| {
+                !(match_instrument && *mismatch) && allowed_carton(entry)
+            })
+            .max_by_key(|(mismatch, rank, entry)| (!mismatch, Reverse(*rank), entry.pk));
+        let Some((mismatch, _, entry)) = best else {
             selection.without.push(fibre);
             continue;
         };
@@ -215,13 +229,25 @@ mod tests {
         }
     }
 
+    /// Matches with rank 1, from pairs of sdss5 and sdss6 catalogids.
+    fn matches(pairs: &[(i64, i64)]) -> Vec<CatalogidMatch> {
+        pairs
+            .iter()
+            .map(|&(catalogid, new_catalogid)| CatalogidMatch {
+                catalogid,
+                new_catalogid,
+                rank: Some(1),
+            })
+            .collect()
+    }
+
     #[test]
     fn select_same_instrument() {
         let f1 = fibre(1, 10, 100, "BOSS", "science_a");
         let f2 = fibre(2, 10, 200, "APOGEE", "science_a");
         let f3 = fibre(3, 10, 300, "BOSS", "science_a");
         let fibres = [&f1, &f2, &f3];
-        let matches = [(100, 1100), (200, 1200), (300, 1300)];
+        let matches = matches(&[(100, 1100), (200, 1200), (300, 1300)]);
         let entries = [
             c2t(11, 1100, "BOSS", "science_a"),
             c2t(12, 1100, "APOGEE", "science_a"),
@@ -259,7 +285,7 @@ mod tests {
         let cartons = ["science_a".to_owned()];
         let sel = select_carton_to_target(
             &[&sky],
-            &[(100, 1100)],
+            &matches(&[(100, 1100)]),
             &entries,
             true,
             Some(&cartons),
@@ -271,7 +297,7 @@ mod tests {
     fn select_highest_pk() {
         let f1 = fibre(1, 10, 100, "BOSS", "science_a");
         // Two sdss6 catalogids for the same sdss5 one, and two entries for one of them.
-        let matches = [(100, 1100), (100, 1101)];
+        let matches = matches(&[(100, 1100), (100, 1101)]);
         let entries = [
             c2t(11, 1100, "BOSS", "science_a"),
             c2t(13, 1100, "BOSS", "science_b"),
@@ -284,6 +310,39 @@ mod tests {
             assert_eq!(sel.selected[&1].pk, 13);
             assert_eq!(sel.n_mismatch, 0);
         }
+    }
+
+    #[test]
+    fn select_lowest_rank() {
+        let f1 = fibre(1, 10, 100, "BOSS", "science_a");
+        let m = |new_catalogid, rank| CatalogidMatch {
+            catalogid: 100,
+            new_catalogid,
+            rank,
+        };
+        // The sdss5 catalogid has rank 2 in the sdss_id of 1101, rank 1 in that of 1100,
+        // and an unknown rank in that of 1102.
+        let matches = [m(1100, Some(1)), m(1101, Some(2)), m(1102, None)];
+        let entries = [
+            c2t(11, 1100, "BOSS", "science_a"),
+            c2t(12, 1100, "APOGEE", "science_a"),
+            c2t(21, 1101, "BOSS", "science_b"),
+            c2t(31, 1102, "BOSS", "science_c"),
+        ];
+        // Rank 1 is preferred over higher pks.
+        let sel = select_carton_to_target(&[&f1], &matches, &entries, true, None);
+        assert_eq!(sel.selected[&1].pk, 11);
+        // The same instrument is preferred over a lower rank.
+        let sel = select_carton_to_target(&[&f1], &matches, &entries[1..], false, None);
+        assert_eq!(sel.selected[&1].pk, 21);
+        // Other ranks are used when the rank-1 catalogid has no suitable entry, and an
+        // unknown rank comes last.
+        let cartons = ["science_b".to_owned(), "science_c".to_owned()];
+        let sel = select_carton_to_target(&[&f1], &matches, &entries, true, Some(&cartons));
+        assert_eq!(sel.selected[&1].pk, 21);
+        let cartons = ["science_c".to_owned()];
+        let sel = select_carton_to_target(&[&f1], &matches, &entries, true, Some(&cartons));
+        assert_eq!(sel.selected[&1].pk, 31);
     }
 
     fn candidate(pk: i64, c2t_pk: i64, catalogid: i64, distance: f64, rank: usize) -> Candidate {

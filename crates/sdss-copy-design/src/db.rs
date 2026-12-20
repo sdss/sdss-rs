@@ -39,12 +39,14 @@ WHERE a.design_id = ANY($1::bigint[])
 ORDER BY a.design_id, a.pk";
 
 const SDSS6_CATALOGID_MATCH_QUERY: &str = "
-SELECT DISTINCT f_old.catalogid::bigint AS catalogid,
-                f_new.catalogid::bigint AS new_catalogid
+SELECT f_old.catalogid::bigint AS catalogid,
+       f_new.catalogid::bigint AS new_catalogid,
+       MIN(f_old.rank)::integer AS rank
 FROM catalogdb.sdss_id_flat f_old
 JOIN catalogdb.sdss_id_flat f_new ON f_new.sdss_id = f_old.sdss_id
 WHERE f_old.catalogid = ANY($1::bigint[])
-  AND f_new.version_id = $2::bigint";
+  AND f_new.version_id = $2::bigint
+GROUP BY f_old.catalogid, f_new.catalogid";
 
 /// Program of the sdss6db cartons whose targets are not assigned to a fibre unless
 /// `--allow-bright-neighbours` is passed: the bright neighbours, which are used to avoid
@@ -206,13 +208,24 @@ pub fn catalog_version_ids(
     rows.iter().map(|row| get(row, "id")).collect()
 }
 
-/// Pairs of (sdss5 catalogid, sdss6 catalogid) with the same `sdss_id`, for the new
-/// catalogids of `version_id`.
+/// An sdss6 catalogid matched to an sdss5 catalogid through a shared `sdss_id`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CatalogidMatch {
+    /// The sdss5 catalogid.
+    pub catalogid: i64,
+    /// The sdss6 catalogid.
+    pub new_catalogid: i64,
+    /// The `rank` of the sdss5 catalogid in the `sdss_id` (the lowest if they share
+    /// several). Rank 1 is the main `sdss_id` of the catalogid.
+    pub rank: Option<i32>,
+}
+
+/// The sdss6 catalogids of `version_id` with the same `sdss_id` as the sdss5 catalogids.
 pub fn catalogid_matches(
     client: &mut impl GenericClient,
     catalogids: &[i64],
     version_id: i64,
-) -> anyhow::Result<Vec<(i64, i64)>> {
+) -> anyhow::Result<Vec<CatalogidMatch>> {
     let rows = client
         .query(
             SDSS6_CATALOGID_MATCH_QUERY,
@@ -220,7 +233,13 @@ pub fn catalogid_matches(
         )
         .context("failed to match the catalogids in sdss6db")?;
     rows.iter()
-        .map(|row| Ok((get(row, "catalogid")?, get(row, "new_catalogid")?)))
+        .map(|row| {
+            Ok(CatalogidMatch {
+                catalogid: get(row, "catalogid")?,
+                new_catalogid: get(row, "new_catalogid")?,
+                rank: get(row, "rank")?,
+            })
+        })
         .collect()
 }
 

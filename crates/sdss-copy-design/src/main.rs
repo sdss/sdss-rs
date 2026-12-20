@@ -621,7 +621,7 @@ fn match_fibres(
         .collect();
     log::debug!("Matching the catalogids in sdss6db.");
     let matches = db::catalogid_matches(client6, &catalogids, version_id)?;
-    let matched: HashSet<i64> = matches.iter().map(|(old, _)| *old).collect();
+    let matched: HashSet<i64> = matches.iter().map(|m| m.catalogid).collect();
 
     let (fibres, without_match): (Vec<&Fibre>, Vec<&Fibre>) = fibres
         .iter()
@@ -657,14 +657,15 @@ fn match_fibres(
     log::info!("Matched {} catalogids.", matched.len());
 
     let mut n_new: HashMap<i64, usize> = HashMap::new();
-    for (old, _) in &matches {
-        *n_new.entry(*old).or_default() += 1;
+    for m in &matches {
+        *n_new.entry(m.catalogid).or_default() += 1;
     }
     let n_multiple = n_new.values().filter(|n| **n > 1).count();
     if n_multiple > 0 {
         log::warn!(
             "{n_multiple} sdss5 catalogids match more than one sdss6 catalogid. \
-             All matches are considered when selecting a carton_to_target entry."
+             The sdss6 catalogids of the sdss_id in which the sdss5 catalogid has rank 1 \
+             are preferred when selecting a carton_to_target entry."
         );
     }
 
@@ -675,7 +676,7 @@ fn match_fibres(
     log::debug!("Selecting the carton_to_target entries.");
     let new_catalogids: Vec<i64> = matches
         .iter()
-        .map(|(_, new)| *new)
+        .map(|m| m.new_catalogid)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();

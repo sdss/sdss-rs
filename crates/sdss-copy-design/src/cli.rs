@@ -12,7 +12,9 @@ use clap::Parser;
 /// sdss5db. The sdss5 catalogids are converted to sdss6 catalogids by self-joining
 /// `catalogdb.sdss_id_flat` in sdss6db on `sdss_id`. Each assignment is then linked to a
 /// `carton_to_target` entry in sdss6db for the new catalogid and the same instrument. If
-/// several such entries exist, the one with the highest pk is used. The copy fails if any
+/// an sdss5 catalogid is in several `sdss_id`s, and so matches several sdss6 catalogids,
+/// the entries of the `sdss_id` in which it has rank 1 are preferred. If several entries
+/// are still possible, the one with the highest pk is used. The copy fails if any
 /// catalogid, hole, or `carton_to_target` entry cannot be matched, unless
 /// `--allow-unmatched` is passed, in which case those fibres are left unassigned.
 ///
