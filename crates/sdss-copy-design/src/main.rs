@@ -19,7 +19,7 @@ use anyhow::{Context, bail};
 use clap::Parser;
 use sdss_db::Server;
 use sdss_db::postgres::{Client, GenericClient};
-use simplelog::{ColorChoice, ConfigBuilder, LevelFilter, TermLogger, TerminalMode};
+use simplelog::{ColorChoice, ConfigBuilder, LevelFilter, LevelPadding, TermLogger, TerminalMode};
 
 use crate::cli::Cli;
 use crate::db::{AssignmentRow, CartonToTarget, Design};
@@ -40,6 +40,7 @@ fn main() -> anyhow::Result<()> {
             .add_filter_allow_str(env!("CARGO_CRATE_NAME"))
             .add_filter_allow_str("sdss_db")
             .set_thread_level(LevelFilter::Off)
+            .set_level_padding(LevelPadding::Right)
             .build(),
         TerminalMode::Stderr,
         ColorChoice::Auto,
