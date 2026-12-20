@@ -1,6 +1,6 @@
 [package]
 name = "sdss-copy-design"
-version = "0.1.0-alpha.0"
+version = "0.1.0"
 description = "Copy SDSS-V designs from sdss5db to sdss6db, matching their targets to the SDSS-VI catalogue."
 readme = "README.md"
 authors.workspace = true
