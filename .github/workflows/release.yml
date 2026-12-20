@@ -92,14 +92,8 @@ jobs:
             echo "::notice::No crates to release for tag $TRIGGER_TAG."
           fi
 
-          # One build per binary crate and target.
-          builds=$(jq -c '
-            [.[] | select(.bins != "") as $r
-             | {target: "x86_64-unknown-linux-gnu", os: "ubuntu-22.04"},
-               {target: "aarch64-unknown-linux-gnu", os: "ubuntu-22.04-arm"},
-               {target: "x86_64-apple-darwin", os: "macos-15-intel"},
-               {target: "aarch64-apple-darwin", os: "macos-latest"}
-             | $r + .]' <<<"$releases")
+          # The crates to release that have binaries to build.
+          builds=$(jq -c '[.[] | select(.bins != "")]' <<<"$releases")
 
           echo "releases=$releases" >>"$GITHUB_OUTPUT"
           echo "builds=$builds" >>"$GITHUB_OUTPUT"
@@ -130,10 +124,10 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
   build:
-    name: Build ${{ matrix.tag }} (${{ matrix.target }})
+    name: Build ${{ matrix.release.tag }} (${{ matrix.platform.target }})
     needs: [plan, release]
     if: needs.plan.outputs.builds != '[]'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform.os }}
     permissions:
       contents: write
     env:
@@ -143,25 +137,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.builds) }}
+        release: ${{ fromJSON(needs.plan.outputs.builds) }}
+        platform:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ matrix.tag }}
+          ref: refs/tags/${{ matrix.release.tag }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.platform.target }}
 
       - name: Build and upload binaries
         uses: taiki-e/upload-rust-binary-action@v1
         with:
-          ref: refs/tags/${{ matrix.tag }}
-          package: ${{ matrix.crate }}
-          bin: ${{ matrix.bins }}
-          target: ${{ matrix.target }}
+          ref: refs/tags/${{ matrix.release.tag }}
+          package: ${{ matrix.release.crate }}
+          bin: ${{ matrix.release.bins }}
+          target: ${{ matrix.platform.target }}
           archive: $tag-$target
           locked: true
           checksum: sha256
