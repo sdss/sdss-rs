@@ -13,6 +13,7 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 - `Cargo.toml` — Workspace manifest: shared metadata, third-party dependency versions (`[workspace.dependencies]`), internal crates, lints, and build profiles (`release`, `optimised`).
 - `Cargo.lock` — Single lockfile for the whole workspace.
 - `crates/<crate-name>/` — One directory per crate, picked up automatically by the `crates/*` glob in the workspace manifest. Each crate has its own `Cargo.toml` (inheriting the workspace metadata and lints), `README.md`, and `src/`.
+- `DEVELOPMENT.md` — Developer documentation: workspace layout, building, testing, adding a new crate, and releasing.
 - `docs/index.md` — Front page of the API documentation site, published on every push to `main`.
 - `.github/workflows/` — CI: lint (`rustfmt`, `clippy`), tests, and documentation.
 
@@ -26,7 +27,7 @@ There are two kinds of crates: library crates, which provide shared functionalit
 - Add or update tests for any bug fix or feature change that affects runtime behaviour.
 - Match the surrounding style and naming conventions of the file being edited.
 - Use `log` for messages from the libraries; the binaries set up the logger (`simplelog`).
-- Declare third-party dependencies in `[workspace.dependencies]` of the root `Cargo.toml` and reference them with `foo = { workspace = true }`. New crates go under `crates/`, inherit the workspace metadata and lints, and must be listed in the root `README.md` and in `docs/index.md` (see "Adding a new crate" in the `README.md`).
+- Declare third-party dependencies in `[workspace.dependencies]` of the root `Cargo.toml` and reference them with `foo = { workspace = true }`. New crates go under `crates/`, inherit the workspace metadata and lints, and must be listed in the root `README.md` and in `docs/index.md` (see "Adding a new crate" in `DEVELOPMENT.md`).
 - Functionality shared by several crates belongs in a library crate, not duplicated in the binaries.
 - When a change affects the usage of a crate, update its `README.md`.
 - Do not commit or push anything without explicit permission.
