@@ -199,6 +199,10 @@ impl Options {
             }
         }
 
+        if cli.allow_replacements && cli.sky_cartons.is_none() && cli.std_cartons.is_none() {
+            bail!("--allow-replacements requires --sky-cartons or --std-cartons");
+        }
+
         let replacements = [
             (
                 Category::Standard,
@@ -918,6 +922,37 @@ mod tests {
         assert!(options(&["5", "-N", "1,1"]).is_err());
         assert!(options(&["5", "-N", "1-3,3"]).is_err());
         assert!(options(&["5", "-N", "1", "--sky-max-distance", "0"]).is_err());
+        let sky = ["--allow-replacements", "--sky-cartons", "a"];
+        assert!(
+            options(&[&["5", "-N", "1", "--sky-max-distance", "0"][..], &sky].concat()).is_err()
+        );
+        assert!(
+            options(&[&["5", "-N", "1", "--sky-max-distance", "5"][..], &sky].concat()).is_ok()
+        );
+    }
+
+    #[test]
+    fn allow_replacements() {
+        // The carton lists and distances require --allow-replacements.
+        assert!(options(&["5", "-N", "1", "--sky-cartons", "a"]).is_err());
+        assert!(options(&["5", "-N", "1", "--std-cartons", "a"]).is_err());
+        assert!(options(&["5", "-N", "1", "--std-max-distance", "3"]).is_err());
+        assert!(
+            options(&[
+                "5",
+                "-N",
+                "1",
+                "--allow-replacements",
+                "--std-max-distance",
+                "3"
+            ])
+            .is_err()
+        );
+        // --allow-replacements requires at least one carton list.
+        assert!(options(&["5", "-N", "1", "--allow-replacements"]).is_err());
+        let opts =
+            options(&["5", "-N", "1", "--allow-replacements", "--std-cartons", "a"]).unwrap();
+        assert!(opts.is_replaced(Category::Standard) && !opts.is_replaced(Category::Sky));
     }
 
     #[test]
@@ -1002,6 +1037,7 @@ mod tests {
             "5",
             "-N",
             "1",
+            "--allow-replacements",
             "--sky-cartons",
             "sky_a,sky_b",
             "--std-cartons",

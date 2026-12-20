@@ -17,7 +17,7 @@ sdss-copy-design 781874 --new-design-ids 1 --xmatch-plan 2.0.2 \
     --sdss5db postgresql://sdss_user@localhost/sdss5db \
     --sdss6db postgresql://sdss_user@localhost/sdss6db
 sdss-copy-design 781874 -N 100-200,250 --xmatch-plan 2.0.2 --sdss5db ... --sdss6db ... \
-    --sky-cartons ops_sky_boss_best,ops_sky_apogee_best \
+    --allow-replacements --sky-cartons ops_sky_boss_best,ops_sky_apogee_best \
     --std-cartons ops_std_boss_gdr3phot,ops_std_apogee \
     --allow-unmatched --output fibres.parquet --dry-run
 sdss-copy-design --input fibres.parquet -N 100-200,250 --sdss6db ...  # load a previous output
@@ -41,11 +41,12 @@ sdss-copy-design --input fibres.parquet -N 100-200,250 --sdss6db ...  # load a p
 | `--allow-unmatched` (leave unassigned the fibres that can't be matched or replaced, instead of failing) | | off |
 | `--allow-instrument-mismatch` (use a `carton_to_target` entry for the other instrument if there is none for the fibre's) | | off |
 | `--allow-bright-neighbours` (also use targets in `ops_bright` cartons; see [How a design is copied](#how-a-design-is-copied)) | | off |
+| `--allow-replacements` (allow replacing skies and standards by position; requires `--sky-cartons` or `--std-cartons`) | | off |
 | `--science-cartons` (sdss6db cartons science fibres can be assigned to) | | any |
-| `--sky-cartons` (sdss6db cartons used to replace the sky fibres by position) | | none |
-| `--sky-max-distance` (arcsec) | | `10` |
-| `--std-cartons` (sdss6db cartons used to replace the standard fibres by position) | | none |
-| `--std-max-distance` (arcsec) | | `10` |
+| `--sky-cartons` (sdss6db cartons used to replace the sky fibres by position; requires `--allow-replacements`) | | none |
+| `--sky-max-distance` (arcsec; requires `--sky-cartons`) | | `10` |
+| `--std-cartons` (sdss6db cartons used to replace the standard fibres by position; requires `--allow-replacements`) | | none |
+| `--std-max-distance` (arcsec; requires `--std-cartons`) | | `10` |
 | `-o`, `--output FILE` (Parquet file with one row per fibre, which can be loaded with `--input`) | | none |
 | `-n`, `--dry-run` (roll back the inserts) | | off |
 | `--connect-timeout` (s) | `SDSS_COPY_DESIGN_CONNECT_TIMEOUT` | `10` |
@@ -58,7 +59,7 @@ Options that take several cartons can be repeated or take a comma-separated list
 The fibre assignments (hole, instrument, catalogid) of the design are read from sdss5db. Each fibre is in one of three categories, from its sdss5db carton: `sky` (`ops_sky*` cartons), `standard` (`ops_std*` cartons) or `science` (all the others).
 
 - **Matching.** The sdss5 catalogids are converted to sdss6 catalogids of the `catalogdb.version` of `--xmatch-plan` (the copy fails early if there is no version, or more than one, with that plan) by self-joining `catalogdb.sdss_id_flat` in sdss6db on `sdss_id`. Each fibre is then linked to a `carton_to_target` entry in sdss6db for the new catalogid and the same instrument (with `--allow-instrument-mismatch`, entries for the other instrument are used if there are no others), restricted to `--science-cartons` for science fibres if given. If several entries are possible, the one with the highest pk is used.
-- **Replacement by position.** Skies are not in `sdss_id_flat`. With `--sky-cartons`, each sky fibre is instead assigned to an unused sky from those sdss6db cartons, with the same instrument as the fibre, within `--sky-max-distance` of the original sky. Skies in the same carton as the original one are preferred, then skies in the order of `--sky-cartons`, then the nearest. A target is used only once per design. Standards are handled in the same way with `--std-cartons` and `--std-max-distance`. Without these options, skies and standards are matched like science targets. Robot reach and collisions are not checked for the replacements.
+- **Replacement by position.** No fibre is replaced unless `--allow-replacements` is passed, with `--sky-cartons` and/or `--std-cartons`. Skies are not in `sdss_id_flat`. With `--sky-cartons`, each sky fibre is instead assigned to an unused sky from those sdss6db cartons, with the same instrument as the fibre, within `--sky-max-distance` of the original sky. Skies in the same carton as the original one are preferred, then skies in the order of `--sky-cartons`, then the nearest. A target is used only once per design. Standards are handled in the same way with `--std-cartons` and `--std-max-distance`. Without these options, skies and standards are matched like science targets, and those that can't be matched are handled according to `--allow-unmatched`. Robot reach and collisions are not checked for the replacements.
 - **Bright neighbours.** Fibres are not assigned to targets in sdss6db cartons of the `ops_bright` program (`ops_bright_neighbors_*`), which are used to avoid bright stars, not to observe them, unless `--allow-bright-neighbours` is passed. This applies to the matching and to the replacement by position, also with `--allow-instrument-mismatch`. Even with `--allow-bright-neighbours`, their `carton_to_target` entries need an instrument to be used (in sdss6db they currently have none).
 - **Unmatched fibres.** The copy fails if a catalogid can't be matched, a fibre has no suitable `carton_to_target` entry or no replacement, unless `--allow-unmatched` is passed, in which case those fibres are left unassigned, with a warning and a table of them. A hole missing in sdss6db is always an error.
 
@@ -88,7 +89,7 @@ Missing values are nulls. The file can be read with, for example, `polars.read_p
 
 ### Loading a design from a Parquet file
 
-`--input FILE` loads the design and the new assignments of its fibres from a file written with `--output`, instead of reading the design from sdss5db and matching its fibres. Use it to load the result of a dry run, maybe after reviewing or editing it, or to copy the same design again with other design_ids, without matching it again. `DESIGN_ID` and `--sdss5db` are not needed, and the matching options (`--xmatch-plan`, `--allow-unmatched`, `--allow-instrument-mismatch`, `--allow-bright-neighbours` and the carton and distance options) can't be used. The other options apply as usual: `--new-design-ids`, `--robostrategy-plan`, `--field-id`, `--priority`, `--cadence`, `--dry-run` and `--output`, which can be the same file.
+`--input FILE` loads the design and the new assignments of its fibres from a file written with `--output`, instead of reading the design from sdss5db and matching its fibres. Use it to load the result of a dry run, maybe after reviewing or editing it, or to copy the same design again with other design_ids, without matching it again. `DESIGN_ID` and `--sdss5db` are not needed, and the matching options (`--xmatch-plan`, `--allow-unmatched`, `--allow-instrument-mismatch`, `--allow-bright-neighbours`, `--allow-replacements` and the carton and distance options) can't be used. The other options apply as usual: `--new-design-ids`, `--robostrategy-plan`, `--field-id`, `--priority`, `--cadence`, `--dry-run` and `--output`, which can be the same file.
 
 The file must have all the columns above (other columns are ignored) and a single design. The fibres with `status` `matched` or `replaced` are assigned to their `carton_to_target_pk` and `hole_pk`, with their original `instrument`; `unassigned` fibres are skipped. These pks are not matched again, so the file must come from the same sdss6db. The file can be edited, for example with Polars, to unassign fibres or change their assignment; integer columns of any width and Snappy or Zstd compression are accepted. For example, to unassign the replaced skies:
 

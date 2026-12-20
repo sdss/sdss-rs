@@ -20,11 +20,12 @@ use clap::Parser;
 /// (bright neighbours), unless `--allow-bright-neighbours` is passed.
 ///
 /// Sky fibres (assignments to `ops_sky*` cartons in sdss5db) cannot be matched using
-/// `sdss_id_flat`, since skies are not included in it. With `--sky-cartons`, each sky
-/// fibre is instead assigned to a nearby unused sky from those sdss6db cartons, with the
-/// same instrument as the fibre. Standard fibres (`ops_std*` cartons) are handled in the
-/// same way with `--std-cartons`. Robot reach and collisions are not checked for the
-/// replacements.
+/// `sdss_id_flat`, since skies are not included in it. With `--allow-replacements` and
+/// `--sky-cartons`, each sky fibre is instead assigned to a nearby unused sky from those
+/// sdss6db cartons, with the same instrument as the fibre. Standard fibres (`ops_std*`
+/// cartons) are handled in the same way with `--std-cartons`. Robot reach and collisions
+/// are not checked for the replacements. No fibre is replaced without
+/// `--allow-replacements`.
 ///
 /// Only `targetdb.design`, `targetdb.assignment` and, with `--field-id`,
 /// `targetdb.design_to_field` are populated. `field` and `design_mode` are not touched
@@ -64,6 +65,7 @@ pub struct Cli {
             "allow_unmatched",
             "allow_instrument_mismatch",
             "allow_bright_neighbours",
+            "allow_replacements",
             "science_cartons",
             "sky_cartons",
             "sky_max_distance",
@@ -160,6 +162,13 @@ pub struct Cli {
     #[arg(long)]
     pub allow_bright_neighbours: bool,
 
+    /// Allow replacing sky and standard fibres by position, with `--sky-cartons` and
+    /// `--std-cartons` (at least one is required). Without it no fibre is replaced:
+    /// skies and standards are matched like science fibres, and those that can't be
+    /// matched are handled according to `--allow-unmatched`.
+    #[arg(long)]
+    pub allow_replacements: bool,
+
     /// sdss6db cartons that science fibres (those not assigned to `ops_sky*` or
     /// `ops_std*` cartons) can be assigned to (repeat the option or separate them with
     /// commas). Science fibres whose new catalogid is not in any of them are handled
@@ -172,23 +181,43 @@ pub struct Cli {
     /// unused sky from these cartons with the same instrument as the fibre, so usually at
     /// least one BOSS and one APOGEE carton should be passed. Skies in the same carton as
     /// the original sky are preferred, then skies in the order given, then the nearest.
-    /// If not set, skies are treated like science targets (and will not be found in
-    /// `sdss_id_flat`).
-    #[arg(long, value_name = "CARTON", value_delimiter = ',')]
+    /// Requires `--allow-replacements`. If not set, skies are treated like science
+    /// targets (and will not be found in `sdss_id_flat`).
+    #[arg(
+        long,
+        value_name = "CARTON",
+        value_delimiter = ',',
+        requires = "allow_replacements"
+    )]
     pub sky_cartons: Option<Vec<String>>,
 
     /// Maximum distance, in arcsec, between the original sky and its replacement.
-    #[arg(long, default_value_t = 10.0, value_name = "ARCSEC")]
+    #[arg(
+        long,
+        default_value_t = 10.0,
+        value_name = "ARCSEC",
+        requires = "sky_cartons"
+    )]
     pub sky_max_distance: f64,
 
     /// As `--sky-cartons`, for the standard fibres (assigned to `ops_std*` cartons) and
-    /// the sdss6db standard cartons (e.g. `ops_std_apogee`). If not set, standards are
-    /// treated like science targets.
-    #[arg(long, value_name = "CARTON", value_delimiter = ',')]
+    /// the sdss6db standard cartons (e.g. `ops_std_apogee`). Requires
+    /// `--allow-replacements`. If not set, standards are treated like science targets.
+    #[arg(
+        long,
+        value_name = "CARTON",
+        value_delimiter = ',',
+        requires = "allow_replacements"
+    )]
     pub std_cartons: Option<Vec<String>>,
 
     /// Maximum distance, in arcsec, between the original standard and its replacement.
-    #[arg(long, default_value_t = 10.0, value_name = "ARCSEC")]
+    #[arg(
+        long,
+        default_value_t = 10.0,
+        value_name = "ARCSEC",
+        requires = "std_cartons"
+    )]
     pub std_max_distance: f64,
 
     /// Write a Parquet file with one row per fibre of the original design, with its
@@ -302,6 +331,7 @@ mod tests {
             "3,10-12",
             "-N",
             "20",
+            "--allow-replacements",
             "--sky-cartons",
             "ops_sky_boss_best,ops_sky_apogee_best",
         ])
@@ -362,6 +392,7 @@ mod tests {
         assert!(parse_input(&["1", "-i", "f.parquet", "-N", "5"]).is_err());
         assert!(parse_input(&["-i", "f.parquet", "-N", "5", "--sky-cartons", "a"]).is_err());
         assert!(parse_input(&["-i", "f.parquet", "-N", "5", "--allow-unmatched"]).is_err());
+        assert!(parse_input(&["-i", "f.parquet", "-N", "5", "--allow-replacements"]).is_err());
         assert!(parse_input(&["-i", "f.parquet", "-N", "5", "--allow-bright-neighbours"]).is_err());
         assert!(parse(&["-i", "f.parquet", "-N", "5"]).is_err());
         // The defaults of the matching options don't conflict.
