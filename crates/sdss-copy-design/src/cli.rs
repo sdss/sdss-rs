@@ -60,7 +60,7 @@ pub struct Cli {
         long,
         value_name = "FILE",
         conflicts_with_all = [
-            "catalog_plan",
+            "xmatch_plan",
             "allow_unmatched",
             "allow_instrument_mismatch",
             "allow_bright_neighbours",
@@ -105,10 +105,10 @@ pub struct Cli {
     )]
     pub sdss6db: String,
 
-    /// The catalogue plan of the new catalogids (e.g. `2.0.2`): the `plan` of their
+    /// The cross-match plan of the new catalogids (e.g. `2.0.2`): the `plan` of their
     /// version in `catalogdb.version` in sdss6db. Required, except with `--input`.
     #[arg(long, value_name = "PLAN", required_unless_present = "input")]
-    pub catalog_plan: Option<String>,
+    pub xmatch_plan: Option<String>,
 
     /// The robostrategy plan of the new designs (e.g. `taurus-3`). `design_version_pk` is
     /// set to the pk of the `targetdb.version` entry in sdss6db with this plan and
@@ -246,9 +246,9 @@ mod tests {
     use super::*;
 
     const URIS: [&str; 4] = ["--sdss5db", "x", "--sdss6db", "y"];
-    const PLAN: [&str; 2] = ["--catalog-plan", "2.0.2"];
+    const PLAN: [&str; 2] = ["--xmatch-plan", "2.0.2"];
 
-    /// Parses the arguments, with the URIs and a catalogue plan.
+    /// Parses the arguments, with the URIs and a cross-match plan.
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         let args = ["sdss-copy-design"]
             .iter()
@@ -258,7 +258,7 @@ mod tests {
         Cli::try_parse_from(args)
     }
 
-    /// Parses the arguments, with the URIs but no catalogue plan.
+    /// Parses the arguments, with the URIs but no cross-match plan.
     fn parse_input(args: &[&str]) -> Result<Cli, clap::Error> {
         let args = ["sdss-copy-design"].iter().chain(&URIS).chain(args);
         Cli::try_parse_from(args)
@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(cli.input, None);
         assert_eq!(cli.new_design_ids.len(), 1);
         assert_eq!(cli.new_design_ids[0], 1..=1);
-        assert_eq!(cli.catalog_plan.as_deref(), Some("2.0.2"));
+        assert_eq!(cli.xmatch_plan.as_deref(), Some("2.0.2"));
         assert_eq!(cli.robostrategy_plan, None);
         assert_eq!(cli.field_id, None);
         assert_eq!((cli.priority, cli.cadence), (None, None));
@@ -372,7 +372,7 @@ mod tests {
     fn required() {
         assert!(parse(&["-N", "1"]).is_err());
         assert!(parse(&["1"]).is_err());
-        // No catalogue plan.
+        // No cross-match plan.
         assert!(parse_input(&["1", "-N", "2"]).is_err());
     }
 }

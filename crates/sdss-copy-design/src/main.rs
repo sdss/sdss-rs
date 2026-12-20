@@ -171,7 +171,7 @@ struct Options {
     /// The design_ids in sdss6db, one for each copy of the design.
     new_design_ids: Vec<i64>,
     /// The plan of the new catalogids in `catalogdb.version`. `None` with `--input`.
-    catalog_plan: Option<String>,
+    xmatch_plan: Option<String>,
     robostrategy_plan: Option<String>,
     field_id: Option<i64>,
     priority: Option<i32>,
@@ -223,7 +223,7 @@ impl Options {
 
         Ok(Self {
             new_design_ids,
-            catalog_plan: cli.catalog_plan.clone(),
+            xmatch_plan: cli.xmatch_plan.clone(),
             robostrategy_plan: cli.robostrategy_plan.clone(),
             field_id: cli.field_id,
             priority: cli.priority,
@@ -296,21 +296,21 @@ fn robostrategy_version_pk(client6: &mut Client, plan: &str) -> anyhow::Result<i
     }
 }
 
-/// The `catalogdb.version` id of a catalogue plan. Fails if there is no version, or more
+/// The `catalogdb.version` id of a cross-match plan. Fails if there is no version, or more
 /// than one, with this plan.
 fn catalog_version_id(client6: &mut Client, plan: &str) -> anyhow::Result<i64> {
     let ids = db::catalog_version_ids(client6, plan)?;
     let id = single_catalog_version(plan, &ids)?;
-    log::info!("Using catalog version_id={id} (catalogue plan {plan}).");
+    log::info!("Using catalog version_id={id} (cross-match plan {plan}).");
     Ok(id)
 }
 
 fn single_catalog_version(plan: &str, ids: &[i64]) -> anyhow::Result<i64> {
     match ids {
         [id] => Ok(*id),
-        [] => bail!("catalogue plan {plan:?} not found in catalogdb.version in sdss6db"),
+        [] => bail!("cross-match plan {plan:?} not found in catalogdb.version in sdss6db"),
         _ => bail!(
-            "catalogue plan {plan:?} has several entries in catalogdb.version in sdss6db \
+            "cross-match plan {plan:?} has several entries in catalogdb.version in sdss6db \
              (ids {ids:?})"
         ),
     }
@@ -420,9 +420,9 @@ fn prepare(
 ) -> anyhow::Result<(Design, Vec<Outcome>)> {
     // Required by the CLI without --input.
     let plan = options
-        .catalog_plan
+        .xmatch_plan
         .as_deref()
-        .context("--catalog-plan is required without --input")?;
+        .context("--xmatch-plan is required without --input")?;
     let version_id = catalog_version_id(client6, plan)?;
 
     let cartons = options.cartons();
@@ -901,7 +901,7 @@ mod tests {
             "x",
             "--sdss6db",
             "y",
-            "--catalog-plan",
+            "--xmatch-plan",
             "2.0.2",
         ]
         .iter()
