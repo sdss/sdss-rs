@@ -371,6 +371,17 @@ pub fn existing_design_ids(
     rows.iter().map(|row| get(row, "design_id")).collect()
 }
 
+/// The largest design_id in `targetdb.design`, if there are any designs.
+pub fn max_design_id(client: &mut impl GenericClient) -> anyhow::Result<Option<i64>> {
+    let row = client
+        .query_one(
+            "SELECT max(design_id)::bigint AS design_id FROM targetdb.design",
+            &[],
+        )
+        .context("failed to read the largest design_id from sdss6db")?;
+    get(&row, "design_id")
+}
+
 /// A `targetdb.version` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {

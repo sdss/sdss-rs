@@ -81,16 +81,26 @@ pub struct Cli {
 
     /// The new design_id(s) in sdss6db: single design_ids or inclusive ranges (e.g.
     /// `100-200`). Repeat the option or separate them with commas. The design is copied
-    /// once for each new design_id.
+    /// once for each new design_id. Required, unless `--new-design-count` is used.
     #[arg(
         short = 'N',
         long,
         value_name = "IDS",
-        required = true,
+        required_unless_present = "new_design_count",
+        conflicts_with = "new_design_count",
         value_delimiter = ',',
         value_parser = parse_id_range
     )]
     pub new_design_ids: Vec<RangeInclusive<i64>>,
+
+    /// Copy the design this number of times, with consecutive design_ids after the largest
+    /// design_id in `targetdb.design` in sdss6db. Instead of `--new-design-ids`.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub new_design_count: Option<u32>,
 
     /// Connection URI for sdss5db, where the design is read from. Not used with `--input`.
     #[arg(
@@ -414,6 +424,21 @@ mod tests {
         .unwrap();
         assert_eq!(cli.field_id, Some(210145));
         assert_eq!(cli.robostrategy_plan.as_deref(), Some("taurus-3"));
+    }
+
+    #[test]
+    fn new_design_count() {
+        let cli = parse(&["1", "--new-design-count", "3"]).unwrap();
+        assert_eq!(cli.new_design_count, Some(3));
+        assert!(cli.new_design_ids.is_empty());
+        assert_eq!(
+            parse(&["1", "-N", "2"]).unwrap().new_design_count,
+            None
+        );
+        // Not with --new-design-ids, and at least 1.
+        assert!(parse(&["1", "-N", "2", "--new-design-count", "3"]).is_err());
+        assert!(parse(&["1", "--new-design-count", "0"]).is_err());
+        assert!(parse(&["1", "--new-design-count", "-1"]).is_err());
     }
 
     #[test]

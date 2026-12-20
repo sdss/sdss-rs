@@ -134,7 +134,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let mut tx = client6.transaction()?;
-    insert(&mut tx, &options, &design, &outcomes, &refs)?;
+    let design_ids = insert(&mut tx, &options, &design, &outcomes, &refs)?;
     if cli.dry_run {
         tx.rollback()?;
         log::warn!("Dry run: changes to sdss6db have been rolled back.");
@@ -145,8 +145,8 @@ fn main() -> anyhow::Result<()> {
         log::info!(
             "Copied design {} to sdss6db as {} design(s): {}.",
             design.design_id,
-            options.new_design_ids.len(),
-            format_ids(&options.new_design_ids)
+            design_ids.len(),
+            format_ids(&design_ids)
         );
     }
     Ok(())
@@ -171,11 +171,34 @@ struct Replacement {
     max_distance: f64,
 }
 
+/// The new designs: their design_ids, or how many, with consecutive design_ids after the
+/// largest in sdss6db.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NewDesigns {
+    Ids(Vec<i64>),
+    Count(usize),
+}
+
+impl NewDesigns {
+    /// The number of new designs.
+    fn len(&self) -> usize {
+        match self {
+            Self::Ids(ids) => ids.len(),
+            Self::Count(count) => *count,
+        }
+    }
+}
+
+/// `count` consecutive design_ids after `max_design_id` (the largest in sdss6db, if any).
+fn next_design_ids(max_design_id: Option<i64>, count: usize) -> Vec<i64> {
+    (max_design_id.unwrap_or(0) + 1..).take(count).collect()
+}
+
 /// The validated options of the copy.
 #[derive(Debug)]
 struct Options {
-    /// The design_ids in sdss6db, one for each copy of the design.
-    new_design_ids: Vec<i64>,
+    /// The design_ids in sdss6db, one for each copy of the design, or their number.
+    new_designs: NewDesigns,
     /// The plan of the new catalogids in `catalogdb.version`. `None` with `--input`.
     xmatch_plan: Option<String>,
     robostrategy_plan: Option<String>,
@@ -196,20 +219,27 @@ struct Options {
 
 impl Options {
     fn from_cli(cli: &Cli) -> anyhow::Result<Self> {
-        let new_design_ids: Vec<i64> = cli.new_design_ids.iter().cloned().flatten().collect();
-        if let Some(id) = first_duplicate(&new_design_ids) {
-            bail!("the new design_ids contain duplicates ({id})");
-        }
+        let new_designs = match cli.new_design_count {
+            // At least 1 (checked by the CLI).
+            Some(count) => NewDesigns::Count(count as usize),
+            None => {
+                let ids: Vec<i64> = cli.new_design_ids.iter().cloned().flatten().collect();
+                if let Some(id) = first_duplicate(&ids) {
+                    bail!("the new design_ids contain duplicates ({id})");
+                }
+                NewDesigns::Ids(ids)
+            }
+        };
         let exposures: Option<Vec<i64>> = cli
             .exposure
             .as_ref()
             .map(|ranges| ranges.iter().cloned().flatten().collect());
         if let Some(exposures) = &exposures {
-            if exposures.len() != new_design_ids.len() {
+            if exposures.len() != new_designs.len() {
                 bail!(
-                    "--exposure has {} exposures, but there are {} new design_ids",
+                    "--exposure has {} exposures, but there are {} new designs",
                     exposures.len(),
-                    new_design_ids.len()
+                    new_designs.len()
                 );
             }
             if let Some(exposure) = first_duplicate(exposures) {
@@ -252,7 +282,7 @@ impl Options {
         .collect();
 
         Ok(Self {
-            new_design_ids,
+            new_designs,
             xmatch_plan: cli.xmatch_plan.clone(),
             robostrategy_plan: cli.robostrategy_plan.clone(),
             field_id: cli.field_id,
@@ -387,7 +417,7 @@ fn design_exposures(options: &Options, existing: &[i64]) -> Vec<i64> {
         Some(exposures) => exposures.clone(),
         None => {
             let first = existing.iter().max().map_or(0, |max| max + 1);
-            (first..).take(options.new_design_ids.len()).collect()
+            (first..).take(options.new_designs.len()).collect()
         }
     }
 }
@@ -860,14 +890,24 @@ fn insert(
     design: &Design,
     outcomes: &[Outcome],
     refs: &Sdss6Refs,
-) -> anyhow::Result<()> {
-    let existing = db::existing_design_ids(client6, &options.new_design_ids)?;
-    if !existing.is_empty() {
-        bail!(
-            "design_ids already exist in sdss6db: {}",
-            format_ids(&existing)
-        );
-    }
+) -> anyhow::Result<Vec<i64>> {
+    let design_ids = match &options.new_designs {
+        NewDesigns::Ids(ids) => {
+            let existing = db::existing_design_ids(client6, ids)?;
+            if !existing.is_empty() {
+                bail!(
+                    "design_ids already exist in sdss6db: {}",
+                    format_ids(&existing)
+                );
+            }
+            ids.clone()
+        }
+        NewDesigns::Count(count) => {
+            let ids = next_design_ids(db::max_design_id(client6)?, *count);
+            log::info!("Using the new design_ids {}.", format_ids(&ids));
+            ids
+        }
+    };
     let instruments = db::instruments(client6)?;
 
     // The assignments of one copy, with the design_id to be set for each copy.
@@ -886,7 +926,7 @@ fn insert(
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let rows = copy_assignments(&assignments, &options.new_design_ids);
+    let rows = copy_assignments(&assignments, &design_ids);
 
     let unset = unset_values(refs);
     if !unset.is_empty() {
@@ -902,11 +942,7 @@ fn insert(
     }
 
     log::debug!("Inserting the designs into sdss6db.");
-    let designs: Vec<(i64, &Design)> = options
-        .new_design_ids
-        .iter()
-        .map(|&id| (id, design))
-        .collect();
+    let designs: Vec<(i64, &Design)> = design_ids.iter().map(|&id| (id, design)).collect();
     // The same for all the copies, which have the same assignments.
     let assignment_hash = hash::assignment_hash(outcomes.iter().filter_map(|outcome| {
         let new = outcome.new.as_ref()?;
@@ -940,12 +976,7 @@ fn insert(
             "Using exposure and field_exposure {} in design_to_field.",
             format_ids(&exposures)
         );
-        let entries: Vec<(i64, i64)> = options
-            .new_design_ids
-            .iter()
-            .copied()
-            .zip(exposures)
-            .collect();
+        let entries: Vec<(i64, i64)> = design_ids.iter().copied().zip(exposures).collect();
         let n = db::insert_design_to_field(client6, &entries, field_pk)?;
         log::debug!("Inserted {n} design_to_field entries.");
     }
@@ -957,8 +988,7 @@ fn insert(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let n_other =
-            db::designs_using_carton_to_targets(client6, &c2t_pks, &options.new_design_ids)?;
+        let n_other = db::designs_using_carton_to_targets(client6, &c2t_pks, &design_ids)?;
         let changes: Vec<String> = [
             refs.priority.map(|p| format!("priority={p}")),
             refs.cadence_pk.map(|pk| format!("cadence_pk={pk}")),
@@ -979,7 +1009,7 @@ fn insert(
             );
         }
     }
-    Ok(())
+    Ok(design_ids)
 }
 
 /// The assignments of one copy of the design, repeated for each new design_id.
@@ -1033,7 +1063,10 @@ mod tests {
     #[test]
     fn validate_design_ids() {
         let opts = options(&["5", "-N", "1,10-12", "-N", "3"]).unwrap();
-        assert_eq!(opts.new_design_ids, [1, 10, 11, 12, 3]);
+        assert_eq!(
+            opts.new_designs,
+            NewDesigns::Ids(vec![1, 10, 11, 12, 3])
+        );
         assert!(opts.match_instrument && opts.replacements.is_empty());
 
         assert!(options(&["5", "-N", "1,1"]).is_err());
@@ -1206,6 +1239,24 @@ mod tests {
             ..Sdss6Refs::default()
         };
         assert!(unset_values(&all).is_empty());
+    }
+
+    #[test]
+    fn new_design_count() {
+        let opts = options(&["5", "--new-design-count", "3"]).unwrap();
+        assert_eq!(opts.new_designs, NewDesigns::Count(3));
+        assert_eq!(opts.new_designs.len(), 3);
+        assert_eq!(
+            next_design_ids(Some(821667), 3),
+            [821668, 821669, 821670]
+        );
+        assert_eq!(next_design_ids(None, 2), [1, 2]);
+
+        // --exposure must match the count.
+        let field = ["--field-id", "210145", "--robostrategy-plan", "taurus-3"];
+        let count = ["5", "--new-design-count", "2"];
+        assert!(options(&[&count[..], &["--exposure", "0-1"], &field].concat()).is_ok());
+        assert!(options(&[&count[..], &["--exposure", "0-2"], &field].concat()).is_err());
     }
 
     #[test]
