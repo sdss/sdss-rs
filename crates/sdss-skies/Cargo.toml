@@ -1,6 +1,6 @@
 [package]
 name = "sdss-skies"
-version = "0.1.0"
+version = "0.1.1-alpha.1"
 description = "Tools to find and characterise valid sky positions for SDSS-VI."
 readme = "README.md"
 authors.workspace = true
