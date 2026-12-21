@@ -1,6 +1,7 @@
 //! `sdss-confsummary-s3-watchdog`: watch a directory for Parquet `confSummary` files and
 //! move them to an S3 bucket.
 
+mod check;
 mod cli;
 mod interrupt;
 mod s3;
@@ -36,10 +37,7 @@ fn main() -> anyhow::Result<()> {
     )?;
     interrupt::install().context("failed to install the signal handler")?;
 
-    if !cli.directory.is_dir() {
-        bail!("{} is not a directory", cli.directory.display());
-    }
-    let credentials = Credentials::from_env()?;
+    let credentials = Credentials::new(cli.access_key.clone(), cli.secret_key.clone())?;
     let endpoint = cli
         .endpoint_url
         .clone()
@@ -53,19 +51,29 @@ fn main() -> anyhow::Result<()> {
         Duration::from_secs(cli.timeout),
     );
 
+    if cli.check {
+        return check::check(&client);
+    }
+    let Some(directory) = cli.directory.clone() else {
+        bail!("--directory is required");
+    };
+    if !directory.is_dir() {
+        bail!("{} is not a directory", directory.display());
+    }
+
     log::info!(
         "Starting sdss-confsummary-s3-watchdog v{}",
         env!("CARGO_PKG_VERSION")
     );
     log::info!(
         "Moving the confSummary files in {} to {}.",
-        cli.directory.display(),
+        directory.display(),
         cli.bucket
     );
 
     let mut watchdog = Watchdog::new(
         client,
-        cli.directory.clone(),
+        directory,
         Duration::from_secs(cli.interval),
         Duration::from_secs(cli.min_age),
     );

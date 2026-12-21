@@ -23,8 +23,10 @@ All the options can also be set with environment variables:
 
 | Option | Environment variable | Description |
 | --- | --- | --- |
-| `-d`, `--directory` | `SDSS_CONFSUMMARY_S3_WATCHDOG_DIRECTORY` | Directory to watch. |
+| `-d`, `--directory` | `SDSS_CONFSUMMARY_S3_WATCHDOG_DIRECTORY` | Directory to watch. Not needed with `--check`. |
 | `-b`, `--bucket` | `SDSS_CONFSUMMARY_S3_WATCHDOG_BUCKET` | Bucket, and optionally a prefix for the keys, as `s3://<bucket>[/<prefix>]`. |
+| `--access-key` | `SDSS_CONFSUMMARY_S3_WATCHDOG_ACCESS_KEY` | Access key of the credentials. Defaults to `AWS_ACCESS_KEY_ID`. |
+| `--secret-key` | `SDSS_CONFSUMMARY_S3_WATCHDOG_SECRET_KEY` | Secret key of the credentials. Defaults to `AWS_SECRET_ACCESS_KEY`. Prefer the environment variable: a value given in the command line is visible to other users of the host. |
 | `--endpoint-url` | `AWS_ENDPOINT_URL` | URL of an S3-compatible service other than AWS, as `https://<host>[:<port>]`. Defaults to the AWS endpoint of the region. |
 | `--region` | `AWS_REGION` | Region of the bucket. Defaults to `us-east-1`. |
 | `--path-style` | `SDSS_CONFSUMMARY_S3_WATCHDOG_PATH_STYLE` | Address objects as `<endpoint>/<bucket>/<key>` instead of `<bucket>.<endpoint>/<key>`. Often needed by S3-compatible services. |
@@ -32,9 +34,20 @@ All the options can also be set with environment variables:
 | `--min-age` | `SDSS_CONFSUMMARY_S3_WATCHDOG_MIN_AGE` | Seconds since a file was last modified before it is uploaded. Defaults to 2. |
 | `--timeout` | | Timeout of each request to S3, in seconds. Defaults to 60. |
 | `--once` | | Process the files in the directory once and exit, with an error if any failed. Useful to run it as a cron job instead of a daemon. |
+| `--check` | | Test the connection to the bucket and that the credentials can write to it, and exit (see below). |
 | `--debug` | | Log debug messages. |
 
-The credentials are read from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN`. They only need permission to put and get objects in the bucket (`s3:PutObject` and `s3:GetObject`).
+If `--access-key` and `--secret-key` are not given, the credentials are read from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. A session token for temporary credentials is read from `AWS_SESSION_TOKEN`. The credentials only need permission to put and get objects in the bucket (`s3:PutObject` and `s3:GetObject`).
+
+## Checking the connection
+
+`--check` tests the connection to the bucket and that the credentials can write to it, without watching the directory, for example before enabling the service:
+
+```console
+sdss-confsummary-s3-watchdog --bucket s3://<bucket>[/<prefix>] --check
+```
+
+It uploads a small object, `.sdss-confsummary-s3-watchdog-check` under the prefix, checks it as the `confSummary` files are checked, and deletes it. It fails if the object cannot be uploaded or does not match. If the credentials cannot delete objects, which the watchdog does not need, the object is left in the bucket with a warning; it is overwritten by the next check.
 
 ## Running as a systemd service
 
@@ -43,8 +56,8 @@ Put the configuration and the credentials in an environment file readable only b
 ```sh
 SDSS_CONFSUMMARY_S3_WATCHDOG_DIRECTORY=/data/staging/confsummary
 SDSS_CONFSUMMARY_S3_WATCHDOG_BUCKET=s3://<bucket>
-AWS_ACCESS_KEY_ID=<access key ID>
-AWS_SECRET_ACCESS_KEY=<secret access key>
+SDSS_CONFSUMMARY_S3_WATCHDOG_ACCESS_KEY=<access key>
+SDSS_CONFSUMMARY_S3_WATCHDOG_SECRET_KEY=<secret key>
 ```
 
 and create the unit `/etc/systemd/system/sdss-confsummary-s3-watchdog.service`:
@@ -66,4 +79,4 @@ RestartSec=30
 WantedBy=multi-user.target
 ```
 
-Then enable and start it with `systemctl enable --now sdss-confsummary-s3-watchdog`, and follow its log with `journalctl -u sdss-confsummary-s3-watchdog -f`. The user must be able to delete files in the staging directory.
+Check the configuration with `sdss-confsummary-s3-watchdog --check`, after loading the environment file (for example with `set -a; source /etc/sdss-confsummary-s3-watchdog.env; set +a`). Then enable and start it with `systemctl enable --now sdss-confsummary-s3-watchdog`, and follow its log with `journalctl -u sdss-confsummary-s3-watchdog -f`. The user must be able to delete files in the staging directory.

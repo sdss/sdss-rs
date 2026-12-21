@@ -20,7 +20,8 @@ type Objects = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 
 /// A mock S3 server that stores the objects in memory. Like S3, it rejects uploads whose
 /// body does not match `Content-MD5` or `x-amz-content-sha256`. Signatures are not
-/// checked (the signing is tested against the AWS examples in the unit tests).
+/// checked (the signing is tested against the AWS examples in the unit tests), but the
+/// access key must be `test-key`, or `no-delete-key`, which cannot delete objects.
 fn mock_s3() -> (String, Objects) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -66,9 +67,10 @@ fn handle(stream: TcpStream, objects: &Objects) {
         reader.read_exact(&mut body).unwrap();
 
         let key = path.trim_start_matches('/').to_owned();
-        let signed = headers
-            .get("authorization")
-            .is_some_and(|v| v.starts_with("AWS4-HMAC-SHA256 Credential=test-key/"));
+        let authorization = headers.get("authorization").map_or("", String::as_str);
+        let can_delete = authorization.starts_with("AWS4-HMAC-SHA256 Credential=test-key/");
+        let signed =
+            can_delete || authorization.starts_with("AWS4-HMAC-SHA256 Credential=no-delete-key/");
         let response = match method.as_str() {
             _ if !signed => "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_owned(),
             "PUT" => {
@@ -98,6 +100,18 @@ fn handle(stream: TcpStream, objects: &Objects) {
                 ),
                 None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_owned(),
             },
+            "DELETE" if !can_delete => {
+                let error =
+                    "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>";
+                format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n{error}",
+                    error.len()
+                )
+            }
+            "DELETE" => {
+                objects.lock().unwrap().remove(&key);
+                "HTTP/1.1 204 No Content\r\n\r\n".to_owned()
+            }
             _ => "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n".to_owned(),
         };
         stream.write_all(response.as_bytes()).unwrap();
@@ -293,4 +307,71 @@ fn keeps_files_if_upload_fails() {
     assert!(stderr.contains("upload failed"), "{stderr}");
     assert!(dir.join("confSummary-5.parquet").exists());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Runs `--check` with the credentials given in the command line and the environment
+/// variables of the watchdog.
+fn run_check(endpoint: &str, access_key: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_sdss-confsummary-s3-watchdog"))
+        .args([
+            "--bucket",
+            "s3://test-bucket/sdsscore",
+            "--path-style",
+            "--check",
+        ])
+        .args(["--timeout", "10", "--access-key", access_key])
+        .arg("--endpoint-url")
+        .arg(endpoint)
+        .env(
+            "SDSS_CONFSUMMARY_S3_WATCHDOG_SECRET_KEY",
+            "test-secret",
+        )
+        .env_remove("SDSS_CONFSUMMARY_S3_WATCHDOG_DIRECTORY")
+        .env_remove("AWS_ACCESS_KEY_ID")
+        .env_remove("AWS_SECRET_ACCESS_KEY")
+        .env_remove("AWS_SESSION_TOKEN")
+        .env_remove("AWS_REGION")
+        .output()
+        .unwrap()
+}
+
+const CHECK_KEY: &str = "test-bucket/sdsscore/.sdss-confsummary-s3-watchdog-check";
+
+#[test]
+fn check() {
+    let (endpoint, objects) = mock_s3();
+    let output = run_check(&endpoint, "test-key");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Uploaded and verified"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("is reachable and writable"),
+        "{stderr}"
+    );
+    assert!(objects.lock().unwrap().is_empty());
+}
+
+#[test]
+fn check_without_delete_permission() {
+    let (endpoint, objects) = mock_s3();
+    let output = run_check(&endpoint, "no-delete-key");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("AccessDenied"), "{stderr}");
+    assert!(stderr.contains("left in the bucket"), "{stderr}");
+    assert!(objects.lock().unwrap().contains_key(CHECK_KEY));
+}
+
+#[test]
+fn check_fails_without_write_permission() {
+    let (endpoint, objects) = mock_s3();
+    let output = run_check(&endpoint, "wrong-key");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("upload failed"), "{stderr}");
+    assert!(stderr.contains("403"), "{stderr}");
+    assert!(objects.lock().unwrap().is_empty());
 }

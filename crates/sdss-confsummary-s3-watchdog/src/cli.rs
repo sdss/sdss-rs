@@ -16,8 +16,12 @@ use crate::s3::{BucketUrl, Endpoint};
 /// the object in the bucket is confirmed to match it. Files that fail are kept and
 /// retried, waiting longer after each failure.
 ///
-/// The credentials are read from the `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and,
-/// optionally, `AWS_SESSION_TOKEN` environment variables.
+/// The credentials are given with `--access-key` and `--secret-key` (or their environment
+/// variables) or, if not given, read from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+/// A session token for temporary credentials is read from `AWS_SESSION_TOKEN`.
+///
+/// With `--check`, tests the connection to the bucket and that the credentials can write
+/// to it, and exits.
 #[derive(Debug, Parser)]
 #[command(version, about, long_about)]
 pub struct Cli {
@@ -26,9 +30,10 @@ pub struct Cli {
         short,
         long,
         env = "SDSS_CONFSUMMARY_S3_WATCHDOG_DIRECTORY",
-        value_name = "PATH"
+        value_name = "PATH",
+        required_unless_present = "check"
     )]
-    pub directory: PathBuf,
+    pub directory: Option<PathBuf>,
 
     /// Bucket to upload the files to, as `s3://<bucket>[/<prefix>]`.
     #[arg(
@@ -38,6 +43,26 @@ pub struct Cli {
         value_name = "URL"
     )]
     pub bucket: BucketUrl,
+
+    /// Access key of the credentials [default: $AWS_ACCESS_KEY_ID].
+    #[arg(
+        long,
+        env = "SDSS_CONFSUMMARY_S3_WATCHDOG_ACCESS_KEY",
+        value_name = "KEY",
+        hide_env_values = true
+    )]
+    pub access_key: Option<String>,
+
+    /// Secret key of the credentials [default: $AWS_SECRET_ACCESS_KEY]. Prefer the
+    /// environment variable: a value given in the command line is visible to other users
+    /// of the host.
+    #[arg(
+        long,
+        env = "SDSS_CONFSUMMARY_S3_WATCHDOG_SECRET_KEY",
+        value_name = "KEY",
+        hide_env_values = true
+    )]
+    pub secret_key: Option<String>,
 
     /// URL of the S3 service, for S3-compatible services other than AWS
     /// (`https://<host>[:<port>]`) [default: the AWS endpoint of the region].
@@ -87,8 +112,15 @@ pub struct Cli {
     pub timeout: u64,
 
     /// Process the files in the directory once and exit, with an error if any failed.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "check")]
     pub once: bool,
+
+    /// Test the connection to the bucket and that the credentials can write to it, and
+    /// exit. Uploads a small object, `.sdss-confsummary-s3-watchdog-check` under the
+    /// prefix, checks it as the files are checked, and tries to delete it (if it can't be
+    /// deleted, it is left in the bucket with a warning). The directory is not needed.
+    #[arg(long)]
+    pub check: bool,
 
     /// Log debug messages.
     #[arg(long)]
@@ -119,7 +151,10 @@ mod tests {
             "--once",
         ])
         .unwrap();
-        assert_eq!(cli.directory, PathBuf::from("/data/staging"));
+        assert_eq!(
+            cli.directory,
+            Some(PathBuf::from("/data/staging"))
+        );
         assert_eq!(cli.bucket.prefix, "prefix");
         assert!(cli.endpoint_url.is_some());
         assert!(cli.once);
@@ -133,5 +168,10 @@ mod tests {
             ])
             .is_err()
         );
+        // The directory is only optional with --check.
+        let cli = Cli::try_parse_from(["sdss-confsummary-s3-watchdog", "-b", "s3://b", "--check"])
+            .unwrap();
+        assert!(cli.check && cli.directory.is_none());
+        assert!(Cli::try_parse_from(["sdss-confsummary-s3-watchdog", "-b", "s3://b"]).is_err());
     }
 }

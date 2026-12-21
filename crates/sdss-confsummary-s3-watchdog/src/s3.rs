@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use hmac::{Hmac, KeyInit, Mac};
+use md5::Md5;
 use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
@@ -23,15 +24,33 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    /// Reads the credentials from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and,
-    /// optionally, `AWS_SESSION_TOKEN`.
-    pub fn from_env() -> anyhow::Result<Self> {
-        let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        let (Some(access_key_id), Some(secret_access_key)) = (
-            var("AWS_ACCESS_KEY_ID"),
-            var("AWS_SECRET_ACCESS_KEY"),
-        ) else {
-            bail!("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set");
+    /// Builds the credentials from the access and secret keys given in the command line
+    /// (or their environment variables) or, if not given, from `AWS_ACCESS_KEY_ID` and
+    /// `AWS_SECRET_ACCESS_KEY`. The session token is read from `AWS_SESSION_TOKEN`.
+    pub fn new(access_key: Option<String>, secret_key: Option<String>) -> anyhow::Result<Self> {
+        Self::resolve(access_key, secret_key, |name| {
+            std::env::var(name).ok()
+        })
+    }
+
+    fn resolve(
+        access_key: Option<String>,
+        secret_key: Option<String>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Self> {
+        let var = |name: &str| env(name).filter(|value| !value.is_empty());
+        let access_key_id = access_key
+            .filter(|value| !value.is_empty())
+            .or_else(|| var("AWS_ACCESS_KEY_ID"));
+        let secret_access_key = secret_key
+            .filter(|value| !value.is_empty())
+            .or_else(|| var("AWS_SECRET_ACCESS_KEY"));
+        let (Some(access_key_id), Some(secret_access_key)) = (access_key_id, secret_access_key)
+        else {
+            bail!(
+                "no credentials: use --access-key and --secret-key, or set \
+                 AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
+            );
         };
         Ok(Self {
             access_key_id,
@@ -294,6 +313,62 @@ impl Client {
         Ok(())
     }
 
+    /// The `s3://` URL of an object.
+    pub fn url(&self, key: &str) -> String {
+        format!("s3://{}/{key}", self.bucket.bucket)
+    }
+
+    /// Uploads an object and checks that the stored object has the size of `data` and an
+    /// ETag equal to its MD5. Returns the `s3://` URL of the object.
+    pub fn upload(&self, key: &str, data: &[u8]) -> anyhow::Result<String> {
+        let url = self.url(key);
+        let md5 = Md5::digest(data);
+        let sha256 = hex(&Sha256::digest(data));
+        self.put_object(key, data, &md5, &sha256)
+            .context("upload failed")?;
+
+        let Some(info) = self.head_object(key)? else {
+            bail!("{url} does not exist after uploading it");
+        };
+        if info.size != data.len() as u64 {
+            bail!(
+                "{url} has {} bytes after uploading it, but the file has {}",
+                info.size,
+                data.len()
+            );
+        }
+        // The ETag of an object uploaded in a single request is the MD5 of its contents,
+        // unless the bucket encrypts with KMS keys (SSE-KMS).
+        let md5 = hex(&md5);
+        if let Some(etag) = &info.etag
+            && etag != &md5
+        {
+            bail!("the ETag of {url} ({etag}) is not the MD5 of the file ({md5})");
+        }
+        Ok(url)
+    }
+
+    /// Deletes an object. Deleting an object that does not exist succeeds.
+    pub fn delete_object(&self, key: &str) -> anyhow::Result<()> {
+        let (url, headers) = self.prepare("DELETE", key, EMPTY_SHA256, &[]);
+        let mut request = self.agent.delete(&url);
+        for (name, value) in &headers {
+            request = request.header(name, value);
+        }
+        let mut response = request
+            .call()
+            .with_context(|| format!("DELETE {url} failed"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.body_mut().read_to_string().unwrap_or_default();
+            bail!(
+                "DELETE {url} failed with status {status}: {}",
+                error_message(&body)
+            );
+        }
+        Ok(())
+    }
+
     /// Returns the metadata of an object, or `None` if it does not exist.
     pub fn head_object(&self, key: &str) -> anyhow::Result<Option<ObjectInfo>> {
         let (url, headers) = self.prepare("HEAD", key, EMPTY_SHA256, &[]);
@@ -374,7 +449,7 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
 }
 
 /// Lowercase hexadecimal representation of bytes.
-pub fn hex(bytes: &[u8]) -> String {
+fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -462,6 +537,28 @@ mod tests {
              SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, \
              Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
         );
+    }
+
+    #[test]
+    fn credentials() {
+        let env = |name: &str| match name {
+            "AWS_ACCESS_KEY_ID" => Some("aws-key".to_owned()),
+            "AWS_SECRET_ACCESS_KEY" => Some("aws-secret".to_owned()),
+            _ => None,
+        };
+        let given = Credentials::resolve(
+            Some("key".to_owned()),
+            Some("secret".to_owned()),
+            env,
+        )
+        .unwrap();
+        assert_eq!(given.access_key_id, "key");
+        assert_eq!(given.secret_access_key, "secret");
+        assert_eq!(given.session_token, None);
+        let fallback = Credentials::resolve(None, Some(String::new()), env).unwrap();
+        assert_eq!(fallback.access_key_id, "aws-key");
+        assert_eq!(fallback.secret_access_key, "aws-secret");
+        assert!(Credentials::resolve(Some("key".to_owned()), None, |_| None).is_err());
     }
 
     #[test]

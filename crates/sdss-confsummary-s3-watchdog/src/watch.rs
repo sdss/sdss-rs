@@ -11,11 +11,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, bail};
 use bytes::Bytes;
-use md5::Md5;
-use sha2::{Digest, Sha256};
 
 use crate::interrupt;
-use crate::s3::{self, Client};
+use crate::s3::Client;
 use crate::summary::{self, Summary};
 
 /// Longest wait before retrying a file that failed.
@@ -197,32 +195,7 @@ impl Watchdog {
             );
         }
         let key = self.client.bucket().key(&summary.path(file_name));
-        let url = format!("s3://{}/{key}", self.client.bucket().bucket);
-
-        let md5 = Md5::digest(&data);
-        let sha256 = s3::hex(&Sha256::digest(&data));
-        self.client
-            .put_object(&key, &data, &md5, &sha256)
-            .context("upload failed")?;
-
-        let Some(info) = self.client.head_object(&key)? else {
-            bail!("{url} does not exist after uploading it");
-        };
-        if info.size != data.len() as u64 {
-            bail!(
-                "{url} has {} bytes after uploading it, but the file has {}",
-                info.size,
-                data.len()
-            );
-        }
-        // The ETag of an object uploaded in a single request is the MD5 of its contents,
-        // unless the bucket encrypts with KMS keys (SSE-KMS).
-        let md5 = s3::hex(&md5);
-        if let Some(etag) = &info.etag
-            && etag != &md5
-        {
-            bail!("the ETag of {url} ({etag}) is not the MD5 of the file ({md5})");
-        }
+        let url = self.client.upload(&key, &data)?;
         log::info!("{}: uploaded to {url}.", path.display());
 
         // Only delete the file if it is the one that was uploaded: jaeger replaces the
