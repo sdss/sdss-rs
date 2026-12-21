@@ -1508,6 +1508,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdss-skies"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "anyhow",
+ "cdshealpix",
+ "clap",
+ "log",
+ "parquet",
+ "rayon",
+ "sdss-db",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "simplelog",
+]
+
+[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
