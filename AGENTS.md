@@ -34,6 +34,7 @@ There are two kinds of crates: library crates, which provide shared functionalit
 - Unless explicitly asked, commit the changes directly to main, but do not commit and push in one action, since the user may change their mind and want to open a PR with the just committed changes.
 - Try to follow the 72/80 rule for commit messages. It's OK to go a bit over 72 (but ideally no more than 80 characters) if necessary for clarity.
 - Keep PR titles reasonably short (ideally no more than 60 characters but more if needed for clarity).
+- Unless directed otherwise, merge PRs with a squash merge, and make the squash commit follow the same format GitHub uses by default: `<PR title> (#<PR-number>)` as the subject, and the messages of the commits in the PR as the body, each starting with `*` and separated by a blank line (for example, `gh pr merge <PR-number> --squash`, which uses this format). After merging, unless directed otherwise, switch to `main`, pull the merge commit, and delete the PR branch both locally and in the remote.
 
 ### Maintaining the CHANGELOG.md files
 
@@ -45,8 +46,8 @@ There are two kinds of crates: library crates, which provide shared functionalit
   - `### 💥 Breaking changes` for breaking changes.
   - `### ⚙️ Engineering` for behind-the-scenes changes that do not affect the user (packaging, linting, build system, etc.)
 - Changes to the currently untagged version go under `## Next release`.
-- When opening a PR for a change, the change must be preceded by a link to the PR in the format `- #<PR-number>: <text describing the change>`.
-- If a PR has multiple changes in the same subsection, list the PR once, as `- #<PR-number>:`, followed by a nested list with one sub-item per change, instead of repeating the PR for each change.
+- When opening a PR for a change, the change must be preceded by a link to the PR in the format `- [#<PR-number>](https://github.com/sdss/sdss-rs/pull/<PR-number>): <text describing the change>`. Use full links, not bare `#<PR-number>` references, so that they also work outside GitHub (for example, in the published documentation or a local copy). If a change comes from several PRs, link all of them, separated by commas.
+- If a PR has multiple changes in the same subsection, list the PR once, as `- [#<PR-number>](https://github.com/sdss/sdss-rs/pull/<PR-number>):`, followed by a nested list with one sub-item per change, instead of repeating the PR for each change.
 - When a change streams from a PR, only include a short paragraph with the main changes, do not include a very long description summarizing the PR.
 - Keep items with PR numbers on top and ordered by PR.
 - Always keep the Markdown files properly formatted and linted.
