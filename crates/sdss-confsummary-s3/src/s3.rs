@@ -1,8 +1,9 @@
-//! A minimal S3 client, with the two requests the watchdog needs: `PUT` an object and
-//! `HEAD` it to check that it was stored. Requests are signed with AWS Signature Version
-//! 4, which is supported by AWS and by most S3-compatible services.
+//! A minimal S3 client, with the requests the tool needs: `PUT`, `HEAD`, `GET` and
+//! `DELETE` an object, and list the objects under a prefix. Requests are signed with AWS
+//! Signature Version 4, which is supported by AWS and by most S3-compatible services.
 
 use std::fmt;
+use std::io::Write;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -166,6 +167,24 @@ pub struct ObjectInfo {
     pub etag: Option<String>,
 }
 
+/// An object listed in the bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Object {
+    pub key: String,
+    pub size: u64,
+    /// The ETag, without quotes.
+    pub etag: Option<String>,
+    pub last_modified: jiff::Timestamp,
+}
+
+/// A page of the objects listed in the bucket.
+#[derive(Debug)]
+struct ListPage {
+    objects: Vec<Object>,
+    /// The token to list the next page, if the listing is truncated.
+    next_token: Option<String>,
+}
+
 /// A client for a bucket.
 pub struct Client {
     agent: ureq::Agent,
@@ -216,34 +235,38 @@ impl Client {
         &self.bucket
     }
 
-    /// The host and the encoded path of an object.
-    fn locate(&self, key: &str) -> (String, String) {
-        let key = uri_encode(key, false);
+    /// The host and the encoded path of an object, or of the bucket if `key` is `None`.
+    fn locate(&self, key: Option<&str>) -> (String, String) {
+        let key = key.map(|key| uri_encode(key, false));
         if self.path_style {
-            (
-                self.endpoint.authority.clone(),
-                format!("/{}/{key}", self.bucket.bucket),
-            )
+            let path = match key {
+                Some(key) => format!("/{}/{key}", self.bucket.bucket),
+                None => format!("/{}", self.bucket.bucket),
+            };
+            (self.endpoint.authority.clone(), path)
         } else {
             (
                 format!(
                     "{}.{}",
                     self.bucket.bucket, self.endpoint.authority
                 ),
-                format!("/{key}"),
+                format!("/{}", key.unwrap_or_default()),
             )
         }
     }
 
-    /// Signs a request for `key`, returning its URL and headers.
+    /// Signs a request for `key` (or for the bucket if `None`) with the parameters
+    /// `query`, returning its URL and headers.
     fn prepare(
         &self,
         method: &str,
-        key: &str,
+        key: Option<&str>,
+        query: &[(&str, &str)],
         payload_sha256: &str,
         extra_headers: &[(&str, String)],
     ) -> (String, Vec<(String, String)>) {
         let (host, path) = self.locate(key);
+        let query = canonical_query(query);
         let amz_date = jiff::Timestamp::now()
             .strftime("%Y%m%dT%H%M%SZ")
             .to_string();
@@ -269,6 +292,7 @@ impl Client {
             &self.region,
             method,
             &path,
+            &query,
             &headers,
             payload_sha256,
             &amz_date,
@@ -276,7 +300,11 @@ impl Client {
         headers.push(("authorization".to_owned(), authorization));
         // ureq sets the Host header from the URL.
         headers.retain(|(name, _)| name != "host");
-        let url = format!("{}://{host}{path}", self.endpoint.scheme);
+        let mut url = format!("{}://{host}{path}", self.endpoint.scheme);
+        if !query.is_empty() {
+            url.push('?');
+            url.push_str(&query);
+        }
         (url, headers)
     }
 
@@ -291,7 +319,8 @@ impl Client {
     ) -> anyhow::Result<()> {
         let (url, headers) = self.prepare(
             "PUT",
-            key,
+            Some(key),
+            &[],
             sha256,
             &[("content-md5", base64(md5))],
         );
@@ -350,7 +379,7 @@ impl Client {
 
     /// Deletes an object. Deleting an object that does not exist succeeds.
     pub fn delete_object(&self, key: &str) -> anyhow::Result<()> {
-        let (url, headers) = self.prepare("DELETE", key, EMPTY_SHA256, &[]);
+        let (url, headers) = self.prepare("DELETE", Some(key), &[], EMPTY_SHA256, &[]);
         let mut request = self.agent.delete(&url);
         for (name, value) in &headers {
             request = request.header(name, value);
@@ -371,7 +400,7 @@ impl Client {
 
     /// Returns the metadata of an object, or `None` if it does not exist.
     pub fn head_object(&self, key: &str) -> anyhow::Result<Option<ObjectInfo>> {
-        let (url, headers) = self.prepare("HEAD", key, EMPTY_SHA256, &[]);
+        let (url, headers) = self.prepare("HEAD", Some(key), &[], EMPTY_SHA256, &[]);
         let mut request = self.agent.head(&url);
         for (name, value) in &headers {
             request = request.header(name, value);
@@ -398,15 +427,122 @@ impl Client {
         let etag = header("etag").map(|etag| etag.trim_matches('"').to_owned());
         Ok(Some(ObjectInfo { size, etag }))
     }
+
+    /// Downloads an object, writing its contents to `writer`. Returns the number of bytes
+    /// written.
+    pub fn get_object(&self, key: &str, writer: &mut impl Write) -> anyhow::Result<u64> {
+        let (url, headers) = self.prepare("GET", Some(key), &[], EMPTY_SHA256, &[]);
+        let mut request = self.agent.get(&url);
+        for (name, value) in &headers {
+            request = request.header(name, value);
+        }
+        let mut response = request
+            .call()
+            .with_context(|| format!("GET {url} failed"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.body_mut().read_to_string().unwrap_or_default();
+            bail!(
+                "GET {url} failed with status {status}: {}",
+                error_message(&body)
+            );
+        }
+        let mut reader = response.into_body().into_reader();
+        std::io::copy(&mut reader, writer).with_context(|| format!("GET {url}: download failed"))
+    }
+
+    /// Lists all the objects whose keys start with `prefix`, sorted by key.
+    pub fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<Object>> {
+        let mut objects = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut query = vec![("list-type", "2"), ("prefix", prefix)];
+            if let Some(token) = &token {
+                query.push(("continuation-token", token));
+            }
+            let (url, headers) = self.prepare("GET", None, &query, EMPTY_SHA256, &[]);
+            let mut request = self.agent.get(&url);
+            for (name, value) in &headers {
+                request = request.header(name, value);
+            }
+            let mut response = request
+                .call()
+                .with_context(|| format!("GET {url} failed"))?;
+            let status = response.status();
+            let body = response
+                .body_mut()
+                .read_to_string()
+                .with_context(|| format!("GET {url}: failed to read the response"))?;
+            if !status.is_success() {
+                bail!(
+                    "GET {url} failed with status {status}: {}",
+                    error_message(&body)
+                );
+            }
+            let page = parse_list(&body).with_context(|| format!("GET {url}: invalid response"))?;
+            objects.extend(page.objects);
+            match page.next_token {
+                Some(next) => token = Some(next),
+                None => break,
+            }
+        }
+        Ok(objects)
+    }
+}
+
+/// Parses a `ListObjectsV2` response.
+fn parse_list(body: &str) -> anyhow::Result<ListPage> {
+    let mut objects = Vec::new();
+    let mut rest = body;
+    while let Some(contents) = xml_element(rest, "Contents") {
+        let end = contents.as_ptr() as usize - rest.as_ptr() as usize + contents.len();
+        rest = &rest[end..];
+        let key = xml_element(contents, "Key").context("an object has no Key")?;
+        let key = xml_unescape(key);
+        let size = xml_element(contents, "Size")
+            .and_then(|size| size.trim().parse().ok())
+            .with_context(|| format!("{key}: no valid Size"))?;
+        let last_modified = xml_element(contents, "LastModified")
+            .and_then(|date| date.trim().parse().ok())
+            .with_context(|| format!("{key}: no valid LastModified"))?;
+        let etag = xml_element(contents, "ETag")
+            .map(|etag| xml_unescape(etag).trim_matches('"').to_owned());
+        objects.push(Object {
+            key,
+            size,
+            etag,
+            last_modified,
+        });
+    }
+    let next_token = if xml_element(body, "IsTruncated").is_some_and(|value| value == "true") {
+        let token = xml_element(body, "NextContinuationToken")
+            .context("the listing is truncated but has no NextContinuationToken")?;
+        Some(xml_unescape(token))
+    } else {
+        None
+    };
+    Ok(ListPage {
+        objects,
+        next_token,
+    })
+}
+
+/// Whether an ETag is the MD5 of the contents of the object. It is not for objects
+/// uploaded in parts, whose ETag ends with `-<number of parts>`.
+pub fn is_md5_etag(etag: &str) -> bool {
+    etag.len() == 32 && etag.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The `Authorization` header of a request. `headers` are the signed headers, with
-/// lowercase names and sorted by name; `canonical_uri` is the encoded path.
+/// lowercase names and sorted by name; `canonical_uri` is the encoded path and
+/// `canonical_query` the encoded query string, from [`canonical_query`].
+#[allow(clippy::too_many_arguments)]
 fn authorization(
     credentials: &Credentials,
     region: &str,
     method: &str,
     canonical_uri: &str,
+    canonical_query: &str,
     headers: &[(String, String)],
     payload_sha256: &str,
     amz_date: &str,
@@ -423,7 +559,8 @@ fn authorization(
         .collect::<Vec<_>>()
         .join(";");
     let canonical_request = format!(
-        "{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_sha256}"
+        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n\
+         {payload_sha256}"
     );
     let string_to_sign = format!(
         "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
@@ -449,7 +586,7 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
 }
 
 /// Lowercase hexadecimal representation of bytes.
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -486,13 +623,71 @@ fn uri_encode(value: &str, encode_slash: bool) -> String {
     out
 }
 
+/// The query string of a request, encoded and sorted as required by Signature Version 4.
+fn canonical_query(query: &[(&str, &str)]) -> String {
+    let mut pairs: Vec<_> = query
+        .iter()
+        .map(|(name, value)| (uri_encode(name, true), uri_encode(value, true)))
+        .collect();
+    pairs.sort();
+    pairs
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// The contents of the first `<name>` element in `xml`, not unescaped.
+fn xml_element<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    let start = xml.find(&format!("<{name}>"))? + name.len() + 2;
+    let end = start + xml[start..].find(&format!("</{name}>"))?;
+    Some(&xml[start..end])
+}
+
+/// Replaces the XML entities and character references in `text`. Invalid ones are kept.
+fn xml_unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let replacement = rest.find(';').and_then(|end| {
+            let entity = &rest[1..end];
+            let c = match entity {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                _ => {
+                    let code = if let Some(hex) = entity.strip_prefix("#x") {
+                        u32::from_str_radix(hex, 16).ok()?
+                    } else {
+                        entity.strip_prefix('#')?.parse().ok()?
+                    };
+                    char::from_u32(code)?
+                }
+            };
+            Some((c, end + 1))
+        });
+        match replacement {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The code and message of an S3 XML error response, or the start of the body.
 fn error_message(body: &str) -> String {
-    let element = |name: &str| {
-        let start = body.find(&format!("<{name}>"))? + name.len() + 2;
-        let end = start + body[start..].find(&format!("</{name}>"))?;
-        Some(&body[start..end])
-    };
+    let element = |name: &str| xml_element(body, name);
     match (element("Code"), element("Message")) {
         (Some(code), Some(message)) => format!("{code}: {message}"),
         (Some(code), None) => code.to_owned(),
@@ -527,6 +722,7 @@ mod tests {
             "us-east-1",
             "GET",
             "/test.txt",
+            "",
             &headers,
             EMPTY_SHA256,
             "20130524T000000Z",
@@ -536,6 +732,40 @@ mod tests {
             "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, \
              SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, \
              Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+        );
+    }
+
+    /// The `GET` bucket (list objects) example of the AWS Signature Version 4
+    /// documentation.
+    #[test]
+    fn signature_list_example() {
+        let headers = [
+            ("host", "examplebucket.s3.amazonaws.com"),
+            ("x-amz-content-sha256", EMPTY_SHA256),
+            ("x-amz-date", "20130524T000000Z"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let query = canonical_query(&[("prefix", "J"), ("max-keys", "2")]);
+        assert_eq!(query, "max-keys=2&prefix=J");
+        let authorization = authorization(
+            &example_credentials(),
+            "us-east-1",
+            "GET",
+            "/",
+            &query,
+            &headers,
+            EMPTY_SHA256,
+            "20130524T000000Z",
+        );
+        assert_eq!(
+            authorization,
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, \
+             SignedHeaders=host;x-amz-content-sha256;x-amz-date, \
+             Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+        );
+        assert_eq!(
+            canonical_query(&[("prefix", "a b/c"), ("continuation-token", "x=")]),
+            "continuation-token=x%3D&prefix=a%20b%2Fc"
         );
     }
 
@@ -608,18 +838,26 @@ mod tests {
             )
         };
         assert_eq!(
-            client(true).locate("a b/c.parquet"),
+            client(true).locate(Some("a b/c.parquet")),
             (
                 "s3.example.org".to_owned(),
                 "/bucket/a%20b/c.parquet".to_owned()
             )
         );
         assert_eq!(
-            client(false).locate("a/c.parquet"),
+            client(false).locate(Some("a/c.parquet")),
             (
                 "bucket.s3.example.org".to_owned(),
                 "/a/c.parquet".to_owned()
             )
+        );
+        assert_eq!(
+            client(true).locate(None),
+            ("s3.example.org".to_owned(), "/bucket".to_owned())
+        );
+        assert_eq!(
+            client(false).locate(None),
+            ("bucket.s3.example.org".to_owned(), "/".to_owned())
         );
     }
 
@@ -637,6 +875,77 @@ mod tests {
             "a/b%20c~%24.txt"
         );
         assert_eq!(uri_encode("a/b", true), "a%2Fb");
+    }
+
+    #[test]
+    fn list_response() {
+        let body = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>bucket</Name><Prefix>p/</Prefix><KeyCount>2</KeyCount><MaxKeys>1000</MaxKeys>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=&amp;</NextContinuationToken>
+  <Contents>
+    <Key>p/a &amp; b&#233;.parquet</Key>
+    <LastModified>2026-12-20T17:50:30.000Z</LastModified>
+    <ETag>&quot;599bab3ed2c697f1d26842727561fd94&quot;</ETag>
+    <Size>434234</Size>
+    <StorageClass>STANDARD</StorageClass>
+  </Contents>
+  <Contents>
+    <Key>p/big.bin</Key>
+    <LastModified>2026-12-19T01:02:03Z</LastModified>
+    <ETag>"3858f62230ac3c915f300c664312c11f-9"</ETag>
+    <Size>0</Size>
+  </Contents>
+</ListBucketResult>"#;
+        let page = parse_list(body).unwrap();
+        assert_eq!(
+            page.next_token.as_deref(),
+            Some("1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=&")
+        );
+        assert_eq!(
+            page.objects,
+            [
+                Object {
+                    key: "p/a & b\u{e9}.parquet".to_owned(),
+                    size: 434234,
+                    etag: Some("599bab3ed2c697f1d26842727561fd94".to_owned()),
+                    last_modified: "2026-12-20T17:50:30Z".parse().unwrap(),
+                },
+                Object {
+                    key: "p/big.bin".to_owned(),
+                    size: 0,
+                    etag: Some("3858f62230ac3c915f300c664312c11f-9".to_owned()),
+                    last_modified: "2026-12-19T01:02:03Z".parse().unwrap(),
+                },
+            ]
+        );
+        assert!(is_md5_etag(
+            page.objects[0].etag.as_ref().unwrap()
+        ));
+        assert!(!is_md5_etag(
+            page.objects[1].etag.as_ref().unwrap()
+        ));
+
+        let page =
+            parse_list("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>")
+                .unwrap();
+        assert!(page.objects.is_empty() && page.next_token.is_none());
+        assert!(parse_list("<IsTruncated>true</IsTruncated>").is_err());
+        assert!(parse_list("<Contents><Key>a</Key></Contents>").is_err());
+    }
+
+    #[test]
+    fn unescape() {
+        assert_eq!(
+            xml_unescape("a&amp;b&lt;&gt;&quot;&apos;"),
+            "a&b<>\"'"
+        );
+        assert_eq!(xml_unescape("&#65;&#x42;"), "AB");
+        assert_eq!(
+            xml_unescape("a & b &bogus; &#xZZ;"),
+            "a & b &bogus; &#xZZ;"
+        );
     }
 
     #[test]
