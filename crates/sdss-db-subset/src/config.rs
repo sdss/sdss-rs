@@ -18,6 +18,7 @@
 //!     left: source_id                    # column of this table
 //!     right: source_id                   # column of the join table
 //!     key: [source_id]                   # optional; columns used to skip existing rows
+//!                                        # (a list, or a string like "a, b")
 //!   - table: catalogdb.version
 //!     mode: all                          # all the rows, not a subset
 //!   - table: catalogdb.sdss_id_flat
@@ -86,8 +87,29 @@ struct RawTable {
     join: Option<String>,
     left: Option<String>,
     right: Option<String>,
-    key: Option<Vec<String>>,
+    key: Option<RawKey>,
     r#where: Option<String>,
+}
+
+/// The `key` of a table: a list of columns, or a string with the columns separated by
+/// commas (e.g. `catalogid, source_id`).
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawKey {
+    List(Vec<String>),
+    String(String),
+}
+
+impl RawKey {
+    /// The columns of the key. A string is split by commas; an empty string has no
+    /// columns.
+    fn into_columns(self) -> Vec<String> {
+        match self {
+            Self::List(columns) => columns,
+            Self::String(text) if text.trim().is_empty() => Vec::new(),
+            Self::String(text) => text.split(',').map(str::to_owned).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -153,7 +175,7 @@ impl TableConfig {
     /// Validates a table. `previous` are the tables defined before it.
     fn from_raw(raw: RawTable, previous: &BTreeSet<TableName>) -> Result<Self, String> {
         let table = parse_table_name(&raw.table)?;
-        let key = match raw.key {
+        let key = match raw.key.map(RawKey::into_columns) {
             Some(key) if key.is_empty() => return Err("key is empty".into()),
             Some(key) => Some(
                 key.into_iter()
@@ -357,6 +379,25 @@ mod tests {
     }
 
     #[test]
+    fn key_as_string() {
+        let config = Config::parse(
+            "tables:
+               - {table: a.b, mode: all, key: 'sdss_id, catalogid'}
+               - {table: a.c, mode: all, key: pk}
+            ",
+        )
+        .unwrap();
+        assert_eq!(
+            config.tables[0].key.as_deref(),
+            Some(&["sdss_id".to_owned(), "catalogid".to_owned()][..])
+        );
+        assert_eq!(
+            config.tables[1].key.as_deref(),
+            Some(&["pk".to_owned()][..])
+        );
+    }
+
+    #[test]
     fn errors() {
         let err = |text: &str| Config::parse(text).unwrap_err().to_string();
         assert!(err("tables: []").contains("no tables"));
@@ -389,6 +430,13 @@ mod tests {
         assert!(err("tables:\n - {table: a.b, mode: join}").contains("needs the table"));
         assert!(err("tables:\n - {table: a.b, mode: join, join: a.b}").contains("itself"));
         assert!(err("tables:\n - {table: a.b, mode: catalogid, key: []}").contains("key is empty"));
+        assert!(
+            err("tables:\n - {table: a.b, mode: catalogid, key: ' '}").contains("key is empty")
+        );
+        assert!(
+            err("tables:\n - {table: a.b, mode: catalogid, key: 'a,,b'}")
+                .contains("empty column name in key")
+        );
 
         // Joins must come after the table they join with; all errors are reported.
         let message = err("tables:

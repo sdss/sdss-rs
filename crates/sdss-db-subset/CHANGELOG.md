@@ -2,6 +2,10 @@
 
 ## Next release
 
+### 🚀 New
+
+- `key` can also be a string with the columns separated by commas (e.g. `key: catalogid, source_id`), in addition to a list.
+
 ### ✨ Improved
 
 - Rows not inserted because they conflict with a unique constraint of the destination table (for example its primary key), although they are not in it by key, are counted and reported with a warning, instead of being skipped silently.
