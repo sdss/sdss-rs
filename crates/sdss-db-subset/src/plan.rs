@@ -232,6 +232,12 @@ impl Plan {
     /// and rows inserted concurrently, if the final table has a unique constraint on
     /// them.
     ///
+    /// The statement returns two counts: the rows that are not in the final table by
+    /// key, and the rows inserted. The difference is the rows skipped by `ON CONFLICT`,
+    /// for example because their primary key is already used by a row of the final
+    /// table with a different key, which happens when the key doesn't identify the rows
+    /// in the same way on both databases.
+    ///
     /// In join mode, a row can be in the temporary table several times (once for each
     /// row of the join tables it matches), so only one row for each key is inserted
     /// (`DISTINCT ON`), whatever the constraints of the final table.
@@ -269,9 +275,11 @@ impl Plan {
             String::new()
         };
         format!(
-            "INSERT INTO {table} ({columns}) SELECT {distinct}{s_columns} FROM {STAGING} AS s \
-             WHERE NOT EXISTS (SELECT 1 FROM {table} AS f WHERE {key_match}) \
-             ON CONFLICT DO NOTHING",
+            "WITH new AS (SELECT {distinct}{s_columns} FROM {STAGING} AS s \
+             WHERE NOT EXISTS (SELECT 1 FROM {table} AS f WHERE {key_match})), \
+             inserted AS (INSERT INTO {table} ({columns}) SELECT * FROM new \
+             ON CONFLICT DO NOTHING RETURNING 1) \
+             SELECT (SELECT count(*) FROM new), (SELECT count(*) FROM inserted)",
             table = self.table.quoted(),
             columns = self.column_list(None),
             s_columns = self.column_list(Some("s")),
@@ -841,11 +849,12 @@ mod tests {
         plan.key = vec!["catalogid".into(), "version_id".into()];
         assert_eq!(
             plan.insert_sql(&CatalogidRange::ALL),
-            "INSERT INTO \"catalogdb\".\"gaia_dr3_source\" (\"source_id\", \"ra\") \
-             SELECT s.\"source_id\", s.\"ra\" FROM sdss_db_subset_staging AS s \
+            "WITH new AS (SELECT s.\"source_id\", s.\"ra\" FROM sdss_db_subset_staging AS s \
              WHERE NOT EXISTS (SELECT 1 FROM \"catalogdb\".\"gaia_dr3_source\" AS f \
-             WHERE f.\"catalogid\" = s.\"catalogid\" AND f.\"version_id\" = s.\"version_id\") \
-             ON CONFLICT DO NOTHING"
+             WHERE f.\"catalogid\" = s.\"catalogid\" AND f.\"version_id\" = s.\"version_id\")), \
+             inserted AS (INSERT INTO \"catalogdb\".\"gaia_dr3_source\" (\"source_id\", \"ra\") \
+             SELECT * FROM new ON CONFLICT DO NOTHING RETURNING 1) \
+             SELECT (SELECT count(*) FROM new), (SELECT count(*) FROM inserted)"
         );
     }
 
@@ -855,12 +864,13 @@ mod tests {
         plan.key = vec!["source_id".into()];
         assert_eq!(
             plan.insert_sql(&CatalogidRange::ALL),
-            "INSERT INTO \"catalogdb\".\"gaia_dr3_source\" (\"source_id\", \"ra\") \
-             SELECT DISTINCT ON (s.\"source_id\") s.\"source_id\", s.\"ra\" \
+            "WITH new AS (SELECT DISTINCT ON (s.\"source_id\") s.\"source_id\", s.\"ra\" \
              FROM sdss_db_subset_staging AS s \
              WHERE NOT EXISTS (SELECT 1 FROM \"catalogdb\".\"gaia_dr3_source\" AS f \
-             WHERE f.\"source_id\" = s.\"source_id\") \
-             ON CONFLICT DO NOTHING"
+             WHERE f.\"source_id\" = s.\"source_id\")), \
+             inserted AS (INSERT INTO \"catalogdb\".\"gaia_dr3_source\" (\"source_id\", \"ra\") \
+             SELECT * FROM new ON CONFLICT DO NOTHING RETURNING 1) \
+             SELECT (SELECT count(*) FROM new), (SELECT count(*) FROM inserted)"
         );
     }
 
@@ -874,12 +884,13 @@ mod tests {
         plan.key = vec!["catalogid".into()];
         assert_eq!(
             plan.insert_sql(&range),
-            "INSERT INTO \"catalogdb\".\"gaia_dr3_source\" (\"source_id\", \"ra\") \
-             SELECT s.\"source_id\", s.\"ra\" FROM sdss_db_subset_staging AS s \
+            "WITH new AS (SELECT s.\"source_id\", s.\"ra\" FROM sdss_db_subset_staging AS s \
              WHERE NOT EXISTS (SELECT 1 FROM \"catalogdb\".\"gaia_dr3_source\" AS f \
              WHERE f.\"catalogid\" = s.\"catalogid\" \
-             AND f.catalogid >= 10 AND f.catalogid < 20) \
-             ON CONFLICT DO NOTHING"
+             AND f.catalogid >= 10 AND f.catalogid < 20)), \
+             inserted AS (INSERT INTO \"catalogdb\".\"gaia_dr3_source\" (\"source_id\", \"ra\") \
+             SELECT * FROM new ON CONFLICT DO NOTHING RETURNING 1) \
+             SELECT (SELECT count(*) FROM new), (SELECT count(*) FROM inserted)"
         );
         // An open-ended range.
         let open = CatalogidRange {
@@ -888,7 +899,7 @@ mod tests {
         };
         assert!(
             plan.insert_sql(&open)
-                .contains("WHERE f.\"catalogid\" = s.\"catalogid\" AND f.catalogid >= 10)")
+                .contains("WHERE f.\"catalogid\" = s.\"catalogid\" AND f.catalogid >= 10))")
         );
 
         // Without catalogid in the key, rows outside the range could match.

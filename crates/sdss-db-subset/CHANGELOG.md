@@ -1,5 +1,11 @@
 # Changelog
 
+## Next release
+
+### ✨ Improved
+
+- Rows not inserted because they conflict with a unique constraint of the destination table (for example its primary key), although they are not in it by key, are counted and reported with a warning, instead of being skipped silently.
+
 ## 0.1.0 - 2026-12-20
 
 ### 🚀 New
