@@ -1,6 +1,6 @@
 # sdss-confsummary-s3-watchdog
 
-Watches a directory for Parquet `confSummary` files and moves them to an S3 bucket. It is meant to run as a daemon, as a systemd service, next to `jaeger`, which writes each Parquet `confSummary` file to a staging directory instead of interacting with S3 itself (see [sdss/issue-tracking#70](https://github.com/sdss/issue-tracking/issues/70)).
+Watches a directory for Parquet `confSummary` files and moves them to an S3 bucket. It is meant to run as a daemon, as a systemd service, next to `jaeger`, which writes each Parquet `confSummary` file to a staging directory instead of interacting with S3 itself.
 
 ## How it works
 
