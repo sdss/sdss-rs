@@ -16,9 +16,11 @@ repository = "https://github.com/sdss/sdss-rs"
 # with `foo = { workspace = true }` and may add extra features locally.
 [workspace.dependencies]
 anyhow = "1"
+bytes = "1"
 cdshealpix = "0.9.1"
 clap = { version = "4", features = ["derive", "wrap_help", "env"] }
 ctrlc = "3.5"
+hmac = "0.13"
 jiff = "1"
 kdtree = "0.8"
 log = "0.4"
@@ -32,7 +34,9 @@ rayon = "1.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"
+sha2 = "0.11"
 simplelog = "0.12"
+ureq = { version = "3", default-features = false }
 
 # Internal crates. Add new workspace crates here so they can depend on each other with
 # `sdss-foo = { workspace = true }`.

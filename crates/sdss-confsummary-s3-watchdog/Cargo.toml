@@ -1,0 +1,31 @@
+[package]
+name = "sdss-confsummary-s3-watchdog"
+version = "0.1.0-alpha.0"
+description = "Watch a directory for Parquet confSummary files and move them to an S3 bucket."
+readme = "README.md"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sdss-confsummary-s3-watchdog"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+bytes = { workspace = true }
+clap = { workspace = true }
+ctrlc = { workspace = true, features = ["termination"] }
+hmac = { workspace = true }
+jiff = { workspace = true }
+log = { workspace = true }
+md-5 = { workspace = true }
+parquet = { workspace = true, features = ["snap", "zstd"] }
+sha2 = { workspace = true }
+simplelog = { workspace = true }
+ureq = { workspace = true, features = ["native-tls-no-default"] }
+
+[lints]
+workspace = true
