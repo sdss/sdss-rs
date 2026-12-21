@@ -4,6 +4,7 @@
 //! - [`match_sky_radius`]: all the neighbours of each coordinate within a radius.
 //! - [`match_sky_radius_flat`]: same, but returns a flat list of [`SkyMatch`]. Uses less memory
 //!   when most coordinates have no matches.
+//! - [`SkyTree`]: a tree built once for several nearest-neighbour or radius searches.
 //! - [`spherical_distance`]: the Haversine distance between two points.
 //!
 //! Coordinates are `(ra, dec)` tuples. All angles (coordinates, radii and distances) are in
@@ -28,4 +29,6 @@
 
 mod knn;
 
-pub use knn::{SkyMatch, match_sky, match_sky_radius, match_sky_radius_flat, spherical_distance};
+pub use knn::{
+    SkyMatch, SkyTree, match_sky, match_sky_radius, match_sky_radius_flat, spherical_distance,
+};

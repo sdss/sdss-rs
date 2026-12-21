@@ -1,6 +1,11 @@
 # sdss-skies
 
-Tools to find and characterise valid sky positions for SDSS-VI. For now it has one command, `mask`, which computes an all-sky HEALPix mask of the pixels that are valid skies.
+Tools to find and characterise valid sky positions for SDSS-VI. It has two commands:
+
+- [`mask`](#sdss-skies-mask) computes an all-sky HEALPix mask of the pixels that are valid skies.
+- [`create-catalogue`](#sdss-skies-create-catalogue) creates a catalogue of sky positions, a sample of the valid skies of each catalogue, as `create_sky_catalogue` in `target_selection`.
+
+Both read the catalogues from a database, HATS collections, or Parquet files, as defined in a YAML [configuration](#configuration) file, and process the sky in chunks in parallel.
 
 ## Installation
 
@@ -47,7 +52,7 @@ The output is written to `<output>.partial` and renamed when the run finishes.
 
 ### Configuration
 
-The configuration is a YAML file with the parameters of the mask, the catalogues, and where they are read from. [`config.example.yaml`](config.example.yaml) has all the options. A minimal one, with the built-in catalogues and parameters of `target_selection`, is:
+The configuration is a YAML file with the parameters of the mask (or of the sky catalogue), the catalogues, and where they are read from. [`config.example.yaml`](config.example.yaml) has all the options. A minimal one, with the built-in catalogues and parameters of `target_selection`, is:
 
 ```yaml
 output: skies_apo_o17.parquet
@@ -56,9 +61,9 @@ source:
   uri: postgresql://sdss_user@localhost:7502/sdss5db
 ```
 
-`--generate-config` prints to standard output a configuration for the given built-in catalogues, read from the database (edit its `uri`), with all their parameters set to the defaults, as a starting point to change them.
+`--generate-config` prints to standard output a configuration for the command and the given built-in catalogues, read from the database (edit its `uri`), with all their parameters set to the defaults, as a starting point to change them.
 
-The built-in catalogues are `twomass_psc`, `gaia_dr2_source`, `gaia_dr3_source`, `panstarrs1`, `legacy_survey_dr8`, `tycho2` and `twomass_xsc`. To use only some of them, or change their parameters, list them in `catalogues`; for a built-in catalogue, only the parameters to change are needed. Other catalogues need at least `ra_column` and `dec_column`.
+The built-in catalogues are `twomass_psc`, `gaia_dr2_source`, `gaia_dr3_source`, `panstarrs1`, `legacy_survey_dr8`, `tycho2` and `twomass_xsc`. To use only some of them, or change their parameters, list them in `catalogues`; for a built-in catalogue, only the parameters to change are needed. Other catalogues need at least `ra_column` and `dec_column`. A catalogue can also have an `alias`, its name in the columns of the sky catalogue (the mask does not use it).
 
 Catalogues can be read from:
 
@@ -68,7 +73,7 @@ Catalogues can be read from:
 
 `source` gives the location of all the catalogues, and a catalogue can set its own with `table`, `hats_path` or `parquet_path`, so that, for example, most catalogues are read from the database and one from a Parquet file. The column names are the same for all locations.
 
-### Output
+### Mask output
 
 The output is a Parquet file with a row per chunk:
 
@@ -123,3 +128,59 @@ def is_valid_sky(path, ra, dec):
 
     return valid
 ```
+
+## `sdss-skies create-catalogue`
+
+```console
+sdss-skies create-catalogue catalogue.yaml --output skies.parquet
+sdss-skies create-catalogue catalogue.yaml -o test.parquet --chunks 7206 --seed 42   # only one chunk
+sdss-skies create-catalogue --generate-config twomass_psc,gaia_dr3_source > catalogue.yaml
+```
+
+This replaces [`create_sky_catalogue`](https://github.com/sdss/target_selection/blob/main/src/target_selection/skies.py) in `target_selection`, which calls `get_sky_table` once for each catalogue and then merges the results. Here all the catalogues are processed together, chunk by chunk, and the result is a single table. [`catalogue.example.yaml`](catalogue.example.yaml) has the catalogues and parameters of `create_sky_catalogue`, and the column names of `catalogdb.skies_v2`.
+
+The sky candidates are the centres of the HEALPix pixels at `order` (by default 15, nside 32768). A candidate is a valid sky for a catalogue with the same rules as the mask: it is not within the exclusion radius of any of its sources. The sky is processed in chunks at `chunk_order` (by default 5, nside 32), each split in sampling pixels at `sampling.order` (by default 8, nside 256). In each sampling pixel, `n_skies / 4^(sampling.order - chunk_order)` skies (32 by default) are selected for each catalogue:
+
+1. If there is a `reference` catalogue (`twomass_psc` in `create_sky_catalogue`) and this is not it, the skies selected for the reference that are valid in both catalogues. The reference is processed first.
+2. Up to the quota, a random sample, without replacement, of the other valid candidates, with probabilities proportional to the distance to the nearest source of the catalogue (`sep_neighbour`, capped at the margin).
+3. If there are not enough valid candidates, the invalid candidates farthest from their nearest source.
+
+The options are the same as for `mask`, plus `--seed`, the seed of the random sample (`sampling.seed` in the configuration; random if not set). The seed used is stored in the metadata, and the same seed and configuration give the same catalogue. The output is written to `<output>.partial` and renamed when the run finishes.
+
+Some differences from `get_sky_table`:
+
+- The validity of a candidate follows `is_valid_sky`, like the mask: the fibre radius around every source and the `min_separation + (mag_threshold - mag)^scale_b / scale_a` radius around bright sources, at the pixel centre. `get_sky_table` instead rejects the pixels that contain a source, and the pixels that overlap the exclusion disc of a bright source.
+- The sources around each chunk, within the margin, are used, and positions are propagated with the proper motions to the epoch. `get_sky_table` uses only the sources inside each tile, without proper motions.
+- For a catalogue other than the reference, only the skies missing after step 1 are sampled, and the random sample is without replacement, so there are exactly 32 skies per sampling pixel and catalogue if there are enough candidates.
+- The flags and distances of every catalogue are computed for every sky in the output. In the merged table of `create_sky_catalogue` they are null (or false) for a catalogue that did not select that sky.
+
+### Configuration of the sampling
+
+The configuration is the same as for the mask (see [Configuration](#configuration)), with other defaults for `order` (15) and `chunk_order` (5), and a `sampling` section:
+
+```yaml
+sampling:
+  order: 8                # HEALPix order of the sampling pixels
+  n_skies: 2048           # skies per chunk and catalogue
+  reference: twomass_psc  # optional; no reference if not set
+  seed: 42                # optional; random if not set
+```
+
+### Sky catalogue output
+
+The output is a Parquet file with a row for each sky selected for any catalogue, ordered by pixel:
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `pix_<nside>` | int64 | NESTED index of the pixel at `order` (`pix_32768` by default). |
+| `ra`, `dec` | double | Coordinates of the pixel centre, in degrees. |
+| `tile_<nside>` | int64 | NESTED index of the chunk at `chunk_order` (`tile_32` by default). |
+| `down_pix` | int64 | NESTED index of the sampling pixel at `sampling.order`. |
+| `valid_<alias>` | boolean | The sky is not within the exclusion radius of any source of the catalogue. |
+| `selected_<alias>` | boolean | The sky was selected for the catalogue. |
+| `sep_neighbour_<alias>` | float, nullable | Distance to the nearest source of the catalogue, in arcsec; null if there is none within the margin. |
+| `mag_neighbour_<alias>` | float, nullable | Magnitude of the nearest source (converted from flux if needed); only for catalogues with a magnitude column. |
+
+`<alias>` is the `alias` of the catalogue, or its name. The file metadata has, in the `sdss_skies` key, a JSON object with the orders, the sampling parameters (including the seed), the fibre radius, the epoch, the margin, and the catalogues and their parameters.
+
+A chunk with many sources (for example, about 1.7 million in the cone of a chunk in the Galactic bulge) needs a few hundred MB of memory per worker; use fewer workers (`-j`) if needed.

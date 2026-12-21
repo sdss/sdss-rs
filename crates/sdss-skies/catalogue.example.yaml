@@ -1,0 +1,79 @@
+# Configuration of `sdss-skies create-catalogue`, with the catalogues and parameters of
+# `create_sky_catalogue` in target_selection. Only `source` (or a location for each
+# catalogue) is required; the values shown are the defaults unless noted.
+
+# HEALPix order of the sky candidates (order 15, nside 32768, pixels are about 6.4 arcsec
+# across). The candidates are the pixel centres.
+order: 15
+
+# HEALPix order of the chunks the sky is processed in (order 5, nside 32, about 3.4 deg²).
+# The output has a tile_<nside> column with the chunk of each sky.
+chunk_order: 5
+
+# Radius around every source in which a position is not a valid sky, in arcsec, or APO
+# (1.0) or LCO (0.654).
+fibre_radius: APO
+
+# Epoch to which the catalogue positions are propagated with their proper motions, as a
+# Julian year. The current date if not set.
+# epoch: 2027.0
+
+# Sources up to this distance (arcsec) from a chunk are used to compute it. It must be at
+# least the largest exclusion radius of any source. It is also the largest sep_neighbour:
+# candidates without a source within the margin have a null sep_neighbour.
+margin: 600
+
+# Output Parquet file (not a default). Can also be given with --output.
+output: skies.parquet
+
+sampling:
+  # HEALPix order of the pixels in which the skies are sampled (order 8, nside 256). The
+  # output has a down_pix column with the sampling pixel of each sky.
+  order: 8
+  # Skies selected per chunk and catalogue, split evenly among its sampling pixels
+  # (2048 / 4^(8 - 5) = 32 per sampling pixel).
+  n_skies: 2048
+  # The skies selected for this catalogue are selected first for the others, if they are
+  # valid in them, so that most skies are shared by all catalogues. Not a default: without
+  # it, each catalogue is sampled independently.
+  reference: twomass_psc
+  # Seed of the random sampling (not a default). Random if not set; the seed used is
+  # stored in the metadata of the output. Can also be given with --seed.
+  # seed: 42
+
+# Where the catalogues are read from, unless a catalogue says otherwise.
+source:
+  type: database
+  uri: postgresql://sdss_user@localhost:7502/sdss5db
+  schema: catalogdb # each catalogue is the table <schema>.<name>
+
+# The catalogues. Built-in catalogues take the defaults of target_selection, and only the
+# parameters to change need to be given; create_sky_catalogue used scale_a 0.15. The
+# alias is the name of the catalogue in the output columns (valid_<alias>,
+# selected_<alias>, sep_neighbour_<alias>, mag_neighbour_<alias>); these are the names
+# in catalogdb.skies_v2.
+catalogues:
+  gaia_dr2_source:
+    alias: gaia
+    scale_a: 0.15
+  legacy_survey_dr8:
+    alias: ls8
+    scale_a: 0.15
+  panstarrs1:
+    alias: ps1dr2
+    scale_a: 0.15
+  twomass_psc:
+    alias: tmass
+    scale_a: 0.15
+  tycho2:
+    alias: tycho2
+    scale_a: 0.15
+  twomass_xsc:
+    alias: tmass_xsc
+    min_separation: 10.0
+  virac2:
+    alias: virac2
+    ra_column: ra
+    dec_column: de
+    mag_column: phot_h_mean_mag
+    scale_a: 0.15

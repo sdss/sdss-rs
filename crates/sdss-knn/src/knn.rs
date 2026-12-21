@@ -16,7 +16,7 @@ use kdtree::distance::squared_euclidean;
 use rayon::prelude::*;
 
 /// A k-d tree of unit vectors. The data is the index of the coordinate.
-type SkyTree = KdTree<f64, usize, [f64; 3]>;
+type Tree = KdTree<f64, usize, [f64; 3]>;
 
 /// Padding added to the chord when searching within a radius, to account for rounding errors in
 /// the unit vectors. The candidates are then filtered using the Haversine distance.
@@ -32,7 +32,7 @@ fn to_unit_vector(coord: &(f64, f64)) -> [f64; 3] {
 }
 
 /// Builds a k-d tree from a set of coordinates.
-fn build_tree(coords: &[(f64, f64)]) -> Result<SkyTree> {
+fn build_tree(coords: &[(f64, f64)]) -> Result<Tree> {
     let mut kdtree = KdTree::new(3);
 
     for (i, coord) in coords.iter().enumerate() {
@@ -45,7 +45,7 @@ fn build_tree(coords: &[(f64, f64)]) -> Result<SkyTree> {
 /// Finds the neighbours of `coord` within `radius`, in no particular order. `tree_coords` are the
 /// coordinates used to build the tree. Returns tuples with the Haversine distance and the index.
 fn find_within(
-    kdtree: &SkyTree,
+    kdtree: &Tree,
     tree_coords: &[(f64, f64)],
     coord: &(f64, f64),
     radius: f64,
@@ -91,6 +91,74 @@ pub fn spherical_distance(a: &[f64], b: &[f64]) -> f64 {
     let (ra2, dec2) = (b[0], b[1]);
 
     haversine_dist(ra1, dec1, ra2, dec2)
+}
+
+/// A k-d tree of sky coordinates, built once and queried many times.
+///
+/// The `match_sky*` functions build a tree for each call. Use this instead to run several
+/// searches against the same coordinates, for example from different threads (the tree is
+/// [`Sync`]). Coordinates and distances are in radians, and indices refer to the coordinates
+/// the tree was built with.
+pub struct SkyTree {
+    tree: Tree,
+    coords: Vec<(f64, f64)>,
+}
+
+impl SkyTree {
+    /// Builds the tree.
+    ///
+    /// # Errors
+    /// If any of the coordinates is not finite.
+    pub fn new(coords: &[(f64, f64)]) -> Result<Self> {
+        Ok(Self {
+            tree: build_tree(coords)?,
+            coords: coords.to_vec(),
+        })
+    }
+
+    /// Number of coordinates in the tree.
+    pub fn len(&self) -> usize {
+        self.coords.len()
+    }
+
+    /// Whether the tree has no coordinates.
+    pub fn is_empty(&self) -> bool {
+        self.coords.is_empty()
+    }
+
+    /// The `k` nearest neighbours of `coord`, as tuples of the distance and the index, sorted by
+    /// increasing distance and, for ties, by index. There are fewer than `k` if the tree has
+    /// fewer than `k` coordinates.
+    ///
+    /// # Errors
+    /// If `coord` is not finite.
+    pub fn nearest(&self, coord: &(f64, f64), k: usize) -> Result<Vec<(f64, usize)>> {
+        let mut neighbours = self
+            .tree
+            .nearest(&to_unit_vector(coord), k, &squared_euclidean)?
+            .into_iter()
+            .map(|(_, index)| {
+                (
+                    coord_distance(coord, &self.coords[*index]),
+                    *index,
+                )
+            })
+            .collect::<Vec<_>>();
+        sort_neighbours(&mut neighbours);
+        Ok(neighbours)
+    }
+
+    /// The neighbours of `coord` within `radius`, as tuples of the distance and the index,
+    /// sorted by increasing distance and, for ties, by index.
+    ///
+    /// # Errors
+    /// If `coord` is not finite.
+    pub fn within(&self, coord: &(f64, f64), radius: f64) -> Result<Vec<(f64, usize)>> {
+        let mut neighbours =
+            find_within(&self.tree, &self.coords, coord, radius)?.collect::<Vec<_>>();
+        sort_neighbours(&mut neighbours);
+        Ok(neighbours)
+    }
 }
 
 /// Matches two sets of spherical coordinates using a k-nearest neighbors search with Haversine distance.
@@ -349,6 +417,27 @@ mod tests {
                 (ra.to_radians(), dec.to_radians())
             })
             .collect()
+    }
+
+    #[test]
+    fn test_sky_tree_matches_functions() {
+        let coords1 = random_coords(400, 3);
+        let coords2 = random_coords(50, 4);
+        let radius = (5.0f64 / 3600.0).to_radians();
+        let tree = SkyTree::new(&coords1).unwrap();
+        assert_eq!(tree.len(), 400);
+
+        let nearest = match_sky(&coords1, &coords2, 3).unwrap();
+        let within = match_sky_radius(&coords1, &coords2, radius).unwrap();
+        for (i, coord) in coords2.iter().enumerate() {
+            assert_eq!(tree.nearest(coord, 3).unwrap(), nearest[i]);
+            assert_eq!(tree.within(coord, radius).unwrap(), within[i]);
+        }
+
+        let empty = SkyTree::new(&[]).unwrap();
+        assert!(empty.is_empty());
+        assert!(empty.nearest(&coords2[0], 1).unwrap().is_empty());
+        assert!(SkyTree::new(&[(f64::NAN, 0.0)]).is_err());
     }
 
     #[test]

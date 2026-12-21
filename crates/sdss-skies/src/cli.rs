@@ -22,6 +22,7 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     Mask(MaskArgs),
+    CreateCatalogue(CatalogueArgs),
 }
 
 /// Computes an all-sky mask of the HEALPix pixels that are valid skies.
@@ -41,6 +42,43 @@ pub enum Command {
 #[derive(Debug, Args)]
 #[command(long_about)]
 pub struct MaskArgs {
+    #[command(flatten)]
+    pub run: RunArgs,
+}
+
+/// Creates a catalogue of sky positions, a sample of the valid skies of each catalogue.
+///
+/// This replaces `create_sky_catalogue` in `target_selection`. The candidates are the
+/// centres of the HEALPix pixels at `order` (by default 15, nside 32768), and a candidate
+/// is a valid sky for a catalogue with the same rules as the mask. The sky is processed
+/// in chunks at `chunk_order` (by default 5, nside 32), each split in sampling pixels at
+/// `sampling.order` (by default 8, nside 256). In each sampling pixel, a number of skies
+/// is selected for each catalogue: first those selected for the reference catalogue that
+/// are valid in it, then a random sample of the valid candidates weighted by the distance
+/// to the nearest source, and then the invalid candidates farthest from a source.
+///
+/// The output is a Parquet file with a row for each sky selected for any catalogue, and
+/// the flags and the distance to the nearest source of every catalogue. The catalogues,
+/// their parameters, where they are read from, and the sampling parameters are defined in
+/// a YAML configuration file (see `catalogue.example.yaml`).
+///
+/// Connection URIs follow the libpq format (`postgresql://user@host:port/dbname`).
+/// Passwords not included in the URI are read from `~/.pgpass` (or the file pointed to
+/// by `PGPASSFILE`).
+#[derive(Debug, Args)]
+#[command(long_about)]
+pub struct CatalogueArgs {
+    #[command(flatten)]
+    pub run: RunArgs,
+
+    /// Seed of the random sampling. Overrides `sampling.seed`.
+    #[arg(long)]
+    pub seed: Option<u64>,
+}
+
+/// The options of the commands that process the sky in chunks.
+#[derive(Debug, Args)]
+pub struct RunArgs {
     /// YAML configuration file.
     #[arg(
         value_name = "CONFIG",
@@ -63,7 +101,8 @@ pub struct MaskArgs {
     #[arg(long, value_name = "RADIUS", value_parser = parse_fibre_radius)]
     pub fibre_radius: Option<f64>,
 
-    /// HEALPix order of the mask. Overrides `order`.
+    /// HEALPix order of the pixels of the mask or of the sky candidates. Overrides
+    /// `order`.
     #[arg(long)]
     pub order: Option<u8>,
 
@@ -71,7 +110,7 @@ pub struct MaskArgs {
     #[arg(long)]
     pub chunk_order: Option<u8>,
 
-    /// Epoch of the mask as a Julian year. Overrides `epoch`.
+    /// Epoch as a Julian year. Overrides `epoch`.
     #[arg(long)]
     pub epoch: Option<f64>,
 
@@ -95,4 +134,32 @@ pub struct MaskArgs {
     /// Timeout in seconds to connect to the database.
     #[arg(long, default_value_t = 10, value_name = "SECONDS")]
     pub connect_timeout: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn cli() {
+        Cli::command().debug_assert();
+        let cli = Cli::parse_from(["sdss-skies", "create-catalogue", "c.yaml", "--seed", "4"]);
+        let Command::CreateCatalogue(args) = cli.command else {
+            panic!("not create-catalogue");
+        };
+        assert_eq!(args.seed, Some(4));
+        assert_eq!(args.run.config, Some(PathBuf::from("c.yaml")));
+
+        let cli = Cli::parse_from(["sdss-skies", "mask", "--generate-config", "tycho2"]);
+        let Command::Mask(args) = cli.command else {
+            panic!("not mask");
+        };
+        assert_eq!(
+            args.run.generate_config,
+            Some(vec!["tycho2".to_owned()])
+        );
+        assert!(Cli::try_parse_from(["sdss-skies", "mask"]).is_err());
+    }
 }

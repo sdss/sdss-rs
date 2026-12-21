@@ -1,12 +1,12 @@
-//! Chunks of the mask: the HEALPix cells at `chunk_order`, each with a bitmap of its
-//! child pixels at the order of the mask.
+//! Chunks: the HEALPix cells at `chunk_order` in which the sky is processed, each with a
+//! bitmap of its child pixels at the order of the mask or of the sky candidates.
 
 use cdshealpix::{haversine_dist, nested};
 
 use crate::catalogue::Exclusion;
 
 /// Arcsec per radian.
-const ARCSEC_PER_RAD: f64 = 180.0 * 3600.0 / std::f64::consts::PI;
+pub const ARCSEC_PER_RAD: f64 = 180.0 * 3600.0 / std::f64::consts::PI;
 
 /// Factor applied to the largest centre-to-vertex distance of a cell to get the radius of
 /// a cone that contains all of it (the cell edges are not great circles).
@@ -120,7 +120,6 @@ impl Bitmap {
         self.len
     }
 
-    #[cfg(test)]
     pub fn get(&self, bit: u64) -> bool {
         self.bytes[(bit / 8) as usize] & (1 << (bit % 8)) != 0
     }
@@ -184,6 +183,7 @@ mod tests {
                     lon: lon + (i as f64 - 10.0) * 0.0015,
                     lat: lat + (j as f64 - 10.0) * 0.0012,
                     radius: 1.0 + ((i * 7 + j * 13) % 60) as f64 * 3.0,
+                    mag: f64::NAN,
                 });
             }
         }
@@ -218,6 +218,7 @@ mod tests {
             lon,
             lat,
             radius: 1.0,
+            mag: f64::NAN,
         };
         assert_eq!(chunk.mask(&[exclusion]).as_bytes(), [0]);
     }

@@ -126,6 +126,9 @@ pub struct Exclusion {
     pub lat: f64,
     /// Radius in arcsec.
     pub radius: f64,
+    /// Magnitude of the source (converted from flux if needed), or `NaN` if the catalogue
+    /// has no magnitude column or it is null.
+    pub mag: f64,
 }
 
 /// The exclusion discs around the sources in `rows`, with positions propagated to
@@ -195,6 +198,7 @@ pub fn exclusions(
             lon: ra.to_radians(),
             lat: dec.to_radians(),
             radius,
+            mag: mag.unwrap_or(f64::NAN),
         });
     }
 
@@ -250,6 +254,7 @@ mod tests {
         let expected = 5.0 + 4.0_f64.powf(1.5) / 0.2;
         assert!((discs[0].radius - expected).abs() < 1e-9);
         assert!((discs[0].lon - 10.0_f64.to_radians()).abs() < 1e-15);
+        assert_eq!(discs[0].mag, 10.0);
 
         // Faint and null magnitudes only exclude the fibre radius.
         for mag in [15.0, f64::NAN] {
@@ -268,8 +273,9 @@ mod tests {
         let mut rows = rows(10.0, 20.0);
         // 10 mag in Jy (zero point 8.9).
         rows.mag = Some(vec![10.0_f64.powf((8.9 - 10.0) / 2.5)]);
-        let radius = exclusions(&params, &rows, 2027.0, 1.0)[0].radius;
-        assert!((radius - (5.0 + 4.0_f64.powf(1.5) / 0.2)).abs() < 1e-6);
+        let disc = exclusions(&params, &rows, 2027.0, 1.0)[0];
+        assert!((disc.radius - (5.0 + 4.0_f64.powf(1.5) / 0.2)).abs() < 1e-6);
+        assert!((disc.mag - 10.0).abs() < 1e-9);
 
         rows.mag = Some(vec![-1.0]);
         assert_eq!(
@@ -283,10 +289,9 @@ mod tests {
         let params = params("twomass_xsc");
         let mut rows = rows(10.0, 20.0);
         rows.radius = Some(vec![30.0]);
-        assert_eq!(
-            exclusions(&params, &rows, 2027.0, 1.0)[0].radius,
-            30.0
-        );
+        let disc = exclusions(&params, &rows, 2027.0, 1.0)[0];
+        assert_eq!(disc.radius, 30.0);
+        assert!(disc.mag.is_nan());
         rows.radius = Some(vec![2.0]);
         assert_eq!(
             exclusions(&params, &rows, 2027.0, 1.0)[0].radius,

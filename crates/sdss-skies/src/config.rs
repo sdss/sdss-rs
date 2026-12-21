@@ -1,9 +1,10 @@
-//! The configuration file of the `mask` command: the catalogues whose sources exclude sky
-//! positions, the parameters of the exclusion model, and where the catalogues are read from.
+//! The configuration file of the `mask` and `create-catalogue` commands: the catalogues
+//! whose sources exclude sky positions, the parameters of the exclusion model, and where the
+//! catalogues are read from.
 //!
 //! ```yaml
-//! order: 17                  # HEALPix order of the mask
-//! chunk_order: 6             # HEALPix order of the chunks the mask is computed and stored in
+//! order: 17                  # HEALPix order of the mask (15 for create-catalogue)
+//! chunk_order: 6             # HEALPix order of the chunks (5 for create-catalogue)
 //! fibre_radius: APO          # arcsec, or APO (1.0) or LCO (0.654)
 //! epoch: 2027.0              # Julian year; the current date if not set
 //! margin: 600                # arcsec; largest exclusion radius around a source
@@ -22,6 +23,12 @@
 //! #   type: parquet
 //! #   root: /path/to/parquet # <root>/<name> (file or directory) or <root>/<name>.parquet
 //!
+//! sampling:                  # only for create-catalogue
+//!   order: 8                 # HEALPix order of the pixels in which skies are sampled
+//!   n_skies: 2048            # skies per chunk and catalogue
+//!   reference: twomass_psc   # optional; its skies are reused by the other catalogues
+//!   seed: 42                 # optional; random if not set
+//!
 //! catalogues:
 //!   gaia_dr3_source:         # built-in defaults, as in target_selection
 //!   twomass_psc:
@@ -29,6 +36,7 @@
 //!   my_catalogue:            # not built in: ra_column and dec_column are required
 //!     ra_column: ra
 //!     dec_column: dec
+//!     alias: mine            # optional; name in the create-catalogue columns
 //!     # At most one of these, to read the catalogue from somewhere else than `source`:
 //!     table: myschema.my_catalogue      # database table (needs a database source)
 //!     # hats_path: /path/to/collection  # HATS collection
@@ -52,8 +60,16 @@ pub const LCO_FIBRE_RADIUS: f64 = 0.654;
 
 /// Default HEALPix order of the mask.
 pub const DEFAULT_ORDER: u8 = 17;
-/// Default HEALPix order of the chunks.
+/// Default HEALPix order of the chunks of the mask.
 pub const DEFAULT_CHUNK_ORDER: u8 = 6;
+/// Default HEALPix order of the sky candidates of `create-catalogue` (nside 32768).
+pub const DEFAULT_CATALOGUE_ORDER: u8 = 15;
+/// Default HEALPix order of the chunks of `create-catalogue` (nside 32).
+pub const DEFAULT_CATALOGUE_CHUNK_ORDER: u8 = 5;
+/// Default HEALPix order of the pixels in which skies are sampled (nside 256).
+pub const DEFAULT_SAMPLING_ORDER: u8 = 8;
+/// Default number of skies selected per chunk and catalogue.
+pub const DEFAULT_N_SKIES: u64 = 2048;
 /// Default margin around each chunk, in arcsec.
 pub const DEFAULT_MARGIN: f64 = 600.0;
 /// Default database schema of the catalogues.
@@ -66,6 +82,25 @@ pub const MAX_ORDER_DIFFERENCE: u8 = 14;
 /// Known flux units and their AB zero points, as in `target_selection`.
 const FLUX_ZERO_POINTS: [(&str, f64); 4] =
     [("nMgy", 22.5), ("Jy", 8.9), ("mJy", 16.4), ("uJy", 23.9)];
+
+/// The command a configuration is for, which sets some defaults and the sections allowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Mask,
+    Catalogue,
+}
+
+impl Kind {
+    fn default_orders(self) -> (u8, u8) {
+        match self {
+            Self::Mask => (DEFAULT_ORDER, DEFAULT_CHUNK_ORDER),
+            Self::Catalogue => (
+                DEFAULT_CATALOGUE_ORDER,
+                DEFAULT_CATALOGUE_CHUNK_ORDER,
+            ),
+        }
+    }
+}
 
 /// A validated configuration.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -83,6 +118,55 @@ pub struct Config {
     pub output: Option<PathBuf>,
     pub source: Option<SourceConfig>,
     pub catalogues: Vec<Catalogue>,
+    /// How skies are sampled by `create-catalogue`; `None` for the mask.
+    pub sampling: Option<Sampling>,
+}
+
+/// How `create-catalogue` samples the skies of each chunk.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sampling {
+    /// HEALPix order of the pixels in which the skies are sampled, between `chunk_order`
+    /// and `order`.
+    #[serde(default = "default_sampling_order")]
+    pub order: u8,
+    /// Number of skies selected per chunk and catalogue, split evenly among the sampling
+    /// pixels of the chunk.
+    #[serde(default = "default_n_skies")]
+    pub n_skies: u64,
+    /// Catalogue whose selected skies are reused by the other catalogues, if valid in them.
+    #[serde(default)]
+    pub reference: Option<String>,
+    /// Seed of the random sampling; random if not set.
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+impl Default for Sampling {
+    fn default() -> Self {
+        Self {
+            order: DEFAULT_SAMPLING_ORDER,
+            n_skies: DEFAULT_N_SKIES,
+            reference: None,
+            seed: None,
+        }
+    }
+}
+
+fn default_sampling_order() -> u8 {
+    DEFAULT_SAMPLING_ORDER
+}
+
+fn default_n_skies() -> u64 {
+    DEFAULT_N_SKIES
+}
+
+impl Sampling {
+    /// Number of skies selected in each sampling pixel, for chunks at `chunk_order`.
+    pub fn per_pixel(&self, chunk_order: u8) -> u64 {
+        let shift = 2 * u32::from(self.order.saturating_sub(chunk_order));
+        self.n_skies.checked_shr(shift).unwrap_or(0)
+    }
 }
 
 /// Where the catalogues are read from.
@@ -112,6 +196,8 @@ fn default_schema() -> String {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Catalogue {
     pub name: String,
+    /// Name of the catalogue in the columns of the sky catalogue; `name` if not given.
+    pub alias: String,
     pub location: Location,
     pub params: CatalogueParams,
 }
@@ -204,12 +290,14 @@ struct RawConfig {
     output: Option<PathBuf>,
     source: Option<SourceConfig>,
     catalogues: Option<BTreeMap<String, Option<RawParams>>>,
+    sampling: Option<Sampling>,
 }
 
 /// The parameters of a catalogue as written; unset fields take the built-in defaults.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawParams {
+    alias: Option<String>,
     table: Option<String>,
     hats_path: Option<PathBuf>,
     parquet_path: Option<PathBuf>,
@@ -237,6 +325,7 @@ impl RawParams {
             };
         }
         merge!(
+            alias,
             table,
             hats_path,
             parquet_path,
@@ -343,22 +432,43 @@ fn default_params(name: &str) -> Option<RawParams> {
 }
 
 impl Config {
-    /// Reads and validates a configuration file.
-    pub fn load(path: &Path) -> anyhow::Result<Self> {
+    /// Reads and validates a configuration file for a command.
+    pub fn load(path: &Path, kind: Kind) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
-        Self::parse(&text).with_context(|| format!("invalid configuration in {}", path.display()))
+        Self::parse_kind(&text, kind)
+            .with_context(|| format!("invalid configuration in {}", path.display()))
     }
 
-    /// Parses and validates a configuration. All the problems found are reported
-    /// together.
+    /// Parses and validates a configuration for the mask.
+    #[cfg(test)]
     pub fn parse(text: &str) -> anyhow::Result<Self> {
+        Self::parse_kind(text, Kind::Mask)
+    }
+
+    /// Parses and validates a configuration for a command. All the problems found are
+    /// reported together.
+    pub fn parse_kind(text: &str, kind: Kind) -> anyhow::Result<Self> {
         let raw: RawConfig = serde_norway::from_str(text)?;
         let mut errors = Vec::new();
 
-        let order = raw.order.unwrap_or(DEFAULT_ORDER);
-        let chunk_order = raw.chunk_order.unwrap_or(DEFAULT_CHUNK_ORDER);
-        errors.extend(check_orders(order, chunk_order));
+        let sampling = match (kind, raw.sampling) {
+            (Kind::Mask, Some(_)) => {
+                errors.push("sampling is only used by create-catalogue".to_owned());
+                None
+            }
+            (Kind::Mask, None) => None,
+            (Kind::Catalogue, sampling) => Some(sampling.unwrap_or_default()),
+        };
+
+        let (default_order, default_chunk_order) = kind.default_orders();
+        let order = raw.order.unwrap_or(default_order);
+        let chunk_order = raw.chunk_order.unwrap_or(default_chunk_order);
+        errors.extend(check_orders(
+            order,
+            chunk_order,
+            sampling.as_ref(),
+        ));
 
         let fibre_radius = match raw.fibre_radius {
             None => APO_FIBRE_RADIUS,
@@ -412,6 +522,27 @@ impl Config {
             }
         }
 
+        let mut aliases = BTreeMap::new();
+        for catalogue in &catalogues {
+            if let Some(other) = aliases.insert(catalogue.alias.as_str(), catalogue.name.as_str()) {
+                errors.push(format!(
+                    "catalogues {other} and {} have the same alias {:?}",
+                    catalogue.name, catalogue.alias
+                ));
+            }
+        }
+        if let Some(Sampling {
+            reference: Some(reference),
+            ..
+        }) = &sampling
+            && !catalogues.iter().any(|c| &c.name == reference)
+            && errors.is_empty()
+        {
+            errors.push(format!(
+                "sampling: reference {reference} is not one of the catalogues"
+            ));
+        }
+
         if !errors.is_empty() {
             bail!("{}", errors.join("\n"));
         }
@@ -424,16 +555,17 @@ impl Config {
             output: raw.output,
             source: raw.source,
             catalogues,
+            sampling,
         })
     }
 }
 
 impl Config {
-    /// Replaces the orders of the mask and the chunks, if given, and checks them.
+    /// Replaces the orders of the pixels and the chunks, if given, and checks them.
     pub fn set_orders(&mut self, order: Option<u8>, chunk_order: Option<u8>) -> anyhow::Result<()> {
         let order = order.unwrap_or(self.order);
         let chunk_order = chunk_order.unwrap_or(self.chunk_order);
-        let errors = check_orders(order, chunk_order);
+        let errors = check_orders(order, chunk_order, self.sampling.as_ref());
         if !errors.is_empty() {
             bail!("{}", errors.join("\n"));
         }
@@ -443,8 +575,9 @@ impl Config {
     }
 }
 
-/// The problems with the orders of the mask and the chunks.
-fn check_orders(order: u8, chunk_order: u8) -> Vec<String> {
+/// The problems with the orders of the pixels, the chunks and the sampling pixels, and with
+/// the number of skies per sampling pixel.
+fn check_orders(order: u8, chunk_order: u8, sampling: Option<&Sampling>) -> Vec<String> {
     let mut errors = Vec::new();
     if order > cdshealpix::DEPTH_MAX {
         errors.push(format!(
@@ -461,6 +594,22 @@ fn check_orders(order: u8, chunk_order: u8) -> Vec<String> {
             "order - chunk_order must be <= {MAX_ORDER_DIFFERENCE}, not {}",
             order - chunk_order
         ));
+    }
+    if let Some(sampling) = sampling {
+        if !(chunk_order..=order).contains(&sampling.order) {
+            errors.push(format!(
+                "sampling: order ({}) must be between chunk_order ({chunk_order}) and order \
+                 ({order})",
+                sampling.order
+            ));
+        } else if sampling.per_pixel(chunk_order) == 0 {
+            errors.push(format!(
+                "sampling: n_skies ({}) must be at least the number of sampling pixels in a \
+                 chunk ({})",
+                sampling.n_skies,
+                1u64 << (2 * (sampling.order - chunk_order))
+            ));
+        }
     }
     errors
 }
@@ -485,6 +634,12 @@ impl Catalogue {
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| format!("{field} is required for a catalogue without defaults"))
         };
+        let alias = params.alias.unwrap_or_else(|| name.to_owned());
+        if alias.is_empty() || !alias.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!(
+                "alias {alias:?} must be letters, digits and underscores"
+            ));
+        }
         let ra_column = required(params.ra_column, "ra_column")?;
         let dec_column = required(params.dec_column, "dec_column")?;
 
@@ -545,6 +700,7 @@ impl Catalogue {
 
         Ok(Self {
             name: name.to_owned(),
+            alias,
             location,
             params,
         })
@@ -600,9 +756,9 @@ fn location(
 /// Connection URI written by [`generate`], to be edited.
 pub const GENERATED_URI: &str = "postgresql://sdss_user@localhost:5432/sdss5db";
 
-/// A configuration, read from a database, for the built-in catalogues `names`, with all
-/// their parameters set to the defaults.
-pub fn generate(names: &[String]) -> anyhow::Result<String> {
+/// A configuration for a command, read from a database, for the built-in catalogues
+/// `names`, with all their parameters set to the defaults.
+pub fn generate(names: &[String], kind: Kind) -> anyhow::Result<String> {
     use serde_norway::{Mapping, Value};
 
     if names.is_empty() {
@@ -648,19 +804,33 @@ pub fn generate(names: &[String]) -> anyhow::Result<String> {
     source.insert("uri".into(), GENERATED_URI.into());
     source.insert("schema".into(), DEFAULT_SCHEMA.into());
 
+    let (order, chunk_order) = kind.default_orders();
     let mut config = Mapping::new();
-    config.insert("order".into(), DEFAULT_ORDER.into());
-    config.insert("chunk_order".into(), DEFAULT_CHUNK_ORDER.into());
+    config.insert("order".into(), order.into());
+    config.insert("chunk_order".into(), chunk_order.into());
     config.insert("fibre_radius".into(), "APO".into());
     config.insert("margin".into(), DEFAULT_MARGIN.into());
+    if kind == Kind::Catalogue {
+        let mut sampling = Mapping::new();
+        sampling.insert("order".into(), DEFAULT_SAMPLING_ORDER.into());
+        sampling.insert("n_skies".into(), DEFAULT_N_SKIES.into());
+        if catalogues.contains_key("twomass_psc") {
+            sampling.insert("reference".into(), "twomass_psc".into());
+        }
+        config.insert("sampling".into(), Value::Mapping(sampling));
+    }
     config.insert("source".into(), Value::Mapping(source));
     config.insert("catalogues".into(), Value::Mapping(catalogues));
 
+    let (command, example) = match kind {
+        Kind::Mask => ("mask", "config.example.yaml"),
+        Kind::Catalogue => ("create-catalogue", "catalogue.example.yaml"),
+    };
     let body = serde_norway::to_string(&Value::Mapping(config))?;
     Ok(format!(
-        "# Configuration for sdss-skies mask, generated by sdss-skies v{}.\n\
+        "# Configuration for sdss-skies {command}, generated by sdss-skies v{}.\n\
          # Edit the database uri. Optional: epoch (Julian year; default the current date)\n\
-         # and output (the output file; or use --output). See config.example.yaml.\n{body}",
+         # and output (the output file; or use --output). See {example}.\n{body}",
         env!("CARGO_PKG_VERSION")
     ))
 }
@@ -850,7 +1020,7 @@ mod tests {
     #[test]
     fn generated() {
         let names: Vec<String> = DEFAULT_CATALOGUES.iter().map(|&n| n.to_owned()).collect();
-        let text = generate(&names).unwrap();
+        let text = generate(&names, Kind::Mask).unwrap();
         let config = Config::parse(&text).unwrap();
         let defaults = Config::parse(DATABASE).unwrap();
         assert_eq!(
@@ -879,7 +1049,11 @@ mod tests {
         assert!(text.contains("  tycho2:\n    ra_column: ramdeg\n    dec_column: demdeg\n"));
         assert!(!text.contains("null"));
 
-        let text = generate(&["tycho2".to_owned(), " gaia_dr3_source".to_owned()]).unwrap();
+        let text = generate(
+            &["tycho2".to_owned(), " gaia_dr3_source".to_owned()],
+            Kind::Mask,
+        )
+        .unwrap();
         let names: Vec<String> = Config::parse(&text)
             .unwrap()
             .catalogues
@@ -891,17 +1065,135 @@ mod tests {
 
     #[test]
     fn generate_errors() {
-        let err = generate(&["tycho2".to_owned(), "mine".to_owned()]).unwrap_err();
+        let err = generate(
+            &["tycho2".to_owned(), "mine".to_owned()],
+            Kind::Mask,
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("no default parameters for mine"),
             "{err}"
         );
-        let err = generate(&["tycho2".to_owned(), "tycho2".to_owned()]).unwrap_err();
+        let err = generate(
+            &["tycho2".to_owned(), "tycho2".to_owned()],
+            Kind::Mask,
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("more than once"),
             "{err}"
         );
-        assert!(generate(&[]).is_err());
+        assert!(generate(&[], Kind::Mask).is_err());
+    }
+
+    #[test]
+    fn catalogue_defaults_and_sampling() {
+        let config = Config::parse_kind(DATABASE, Kind::Catalogue).unwrap();
+        assert_eq!(
+            (config.order, config.chunk_order),
+            (
+                DEFAULT_CATALOGUE_ORDER,
+                DEFAULT_CATALOGUE_CHUNK_ORDER
+            )
+        );
+        let sampling = config.sampling.unwrap();
+        assert_eq!(sampling, Sampling::default());
+        assert_eq!(sampling.per_pixel(5), 32);
+        assert_eq!(
+            config.catalogues[0].alias,
+            config.catalogues[0].name
+        );
+
+        let text = format!(
+            "{DATABASE}sampling:\n  order: 7\n  n_skies: 100\n  reference: tycho2\n  \
+             seed: 3\ncatalogues:\n  tycho2:\n    alias: tyc\n  gaia_dr3_source:\n"
+        );
+        let config = Config::parse_kind(&text, Kind::Catalogue).unwrap();
+        let sampling = config.sampling.as_ref().unwrap();
+        assert_eq!(sampling.per_pixel(5), 6);
+        assert_eq!(sampling.reference.as_deref(), Some("tycho2"));
+        assert_eq!(sampling.seed, Some(3));
+        assert_eq!(config.catalogues[1].alias, "tyc");
+
+        // The mask does not accept a sampling section.
+        let err = Config::parse(&text).unwrap_err().to_string();
+        assert!(
+            err.contains("only used by create-catalogue"),
+            "{err}"
+        );
+
+        for (text, expected) in [
+            (
+                "sampling:\n  order: 4\n",
+                "must be between chunk_order",
+            ),
+            (
+                "sampling:\n  n_skies: 10\n",
+                "must be at least the number",
+            ),
+            (
+                "sampling:\n  reference: twomass\n",
+                "is not one of the catalogues",
+            ),
+            (
+                "catalogues:\n  tycho2:\n    alias: x\n  twomass_psc:\n    alias: x\n",
+                "have the same alias",
+            ),
+            (
+                "catalogues:\n  tycho2:\n    alias: a-b\n",
+                "must be letters",
+            ),
+        ] {
+            let err = Config::parse_kind(&format!("{DATABASE}{text}"), Kind::Catalogue)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expected), "{err}");
+        }
+
+        // The orders given on the command line are checked against the sampling order.
+        let mut config = Config::parse_kind(DATABASE, Kind::Catalogue).unwrap();
+        assert!(config.set_orders(None, Some(9)).is_err());
+        config.set_orders(Some(14), Some(4)).unwrap();
+    }
+
+    #[test]
+    fn generated_catalogue() {
+        let names = ["twomass_psc".to_owned(), "tycho2".to_owned()];
+        let text = generate(&names, Kind::Catalogue).unwrap();
+        assert!(text.contains("sdss-skies create-catalogue"));
+        let config = Config::parse_kind(&text, Kind::Catalogue).unwrap();
+        assert_eq!(config.order, DEFAULT_CATALOGUE_ORDER);
+        let sampling = config.sampling.unwrap();
+        assert_eq!(sampling.reference.as_deref(), Some("twomass_psc"));
+        assert!(Config::parse(&text).is_err());
+
+        let text = generate(&["tycho2".to_owned()], Kind::Catalogue).unwrap();
+        let config = Config::parse_kind(&text, Kind::Catalogue).unwrap();
+        assert_eq!(config.sampling.unwrap().reference, None);
+    }
+
+    #[test]
+    fn example_catalogue() {
+        let config = Config::parse_kind(
+            include_str!("../catalogue.example.yaml"),
+            Kind::Catalogue,
+        )
+        .unwrap();
+        let aliases: Vec<&str> = config.catalogues.iter().map(|c| c.alias.as_str()).collect();
+        assert_eq!(
+            aliases,
+            [
+                "gaia",
+                "ls8",
+                "ps1dr2",
+                "tmass",
+                "tmass_xsc",
+                "tycho2",
+                "virac2"
+            ]
+        );
+        let sampling = config.sampling.unwrap();
+        assert_eq!(sampling.reference.as_deref(), Some("twomass_psc"));
     }
 
     #[test]

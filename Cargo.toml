@@ -41,6 +41,7 @@ ureq = { version = "3", default-features = false }
 # Internal crates. Add new workspace crates here so they can depend on each other with
 # `sdss-foo = { workspace = true }`.
 sdss-db = { version = "0.1.0-alpha.0", path = "crates/sdss-db" }
+sdss-knn = { version = "0.1.0-alpha.0", path = "crates/sdss-knn" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

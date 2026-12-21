@@ -8,90 +8,12 @@
 //! marked as not a valid sky (see [`crate::catalogue`]). The chunks are written in order
 //! to a Parquet file (see [`crate::output`]).
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-use anyhow::{Context, bail};
-use rayon::prelude::*;
-use sdss_db::Server;
-
-use crate::catalogue::{Exclusion, exclusions};
+use crate::catalogue::Exclusion;
 use crate::chunk::Chunk;
-use crate::config::{Config, Location, SourceConfig};
+use crate::config::Config;
 use crate::output::{ChunkMask, MaskWriter};
-use crate::sources::database::DatabaseReader;
-use crate::sources::hats::HatsReader;
-use crate::sources::parquet::ParquetReader;
-use crate::sources::{Cone, Readers, SourceReader};
-
-/// How often the progress is logged.
-const PROGRESS_INTERVAL: Duration = Duration::from_secs(60);
-
-/// Options of a run that are not in the configuration file.
-#[derive(Debug, Clone)]
-pub struct Options {
-    pub output: PathBuf,
-    pub workers: usize,
-    /// Compute only these chunks, instead of the whole sky.
-    pub chunks: Option<Vec<u64>>,
-    pub overwrite: bool,
-    /// Maximum number of rows in the cache of HATS partitions.
-    pub hats_cache_rows: usize,
-    pub connect_timeout: Duration,
-}
-
-/// The current date as a Julian year.
-pub fn current_julian_year() -> f64 {
-    let unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |elapsed| elapsed.as_secs_f64());
-    let jd = unix / 86_400.0 + 2_440_587.5;
-    2000.0 + (jd - 2_451_545.0) / 365.25
-}
-
-/// Opens the readers of the catalogues.
-fn open_readers(config: &Config, options: &Options) -> anyhow::Result<Readers> {
-    let uses = |f: fn(&Location) -> bool| config.catalogues.iter().any(|c| f(&c.location));
-    let mut readers = Readers::default();
-
-    if uses(|location| matches!(location, Location::Database(_))) {
-        let Some(SourceConfig::Database { uri, .. }) = &config.source else {
-            bail!("a catalogue is read from the database, but the source is not a database");
-        };
-        let server = Server::new("catalogue", uri, options.connect_timeout)?;
-        log::info!("Reading catalogues from the {server}.");
-        readers.database = Some(DatabaseReader::new(server)?);
-    }
-    if uses(|location| matches!(location, Location::Hats(_))) {
-        readers.hats = Some(HatsReader::new(
-            &config.catalogues,
-            options.hats_cache_rows,
-        )?);
-    }
-    if uses(|location| matches!(location, Location::Parquet(_))) {
-        readers.parquet = Some(ParquetReader::new(&config.catalogues)?);
-    }
-    Ok(readers)
-}
-
-/// The chunks to compute: all of them, or those given, checked and in order.
-fn chunk_list(config: &Config, chunks: Option<&[u64]>) -> anyhow::Result<Vec<u64>> {
-    let count = Chunk::count(config.chunk_order);
-    let Some(chunks) = chunks else {
-        return Ok((0..count).collect());
-    };
-    let mut chunks = chunks.to_vec();
-    if let Some(bad) = chunks.iter().find(|&&chunk| chunk >= count) {
-        bail!(
-            "chunk {bad} does not exist at chunk_order {} (there are {count})",
-            config.chunk_order
-        );
-    }
-    chunks.sort_unstable();
-    chunks.dedup();
-    Ok(chunks)
-}
+use crate::runner::{self, Options};
+use crate::sources::SourceReader;
 
 /// The metadata stored in the mask file.
 fn metadata(config: &Config, epoch: f64, n_chunks: usize) -> anyhow::Result<String> {
@@ -128,57 +50,25 @@ fn compute_chunk(
     index: u64,
 ) -> anyhow::Result<Computed> {
     let chunk = Chunk::new(index, config.chunk_order, config.order);
-    let (lon, lat, radius) = chunk.cone();
-    let cone = Cone {
-        ra: lon.to_degrees(),
-        dec: lat.to_degrees(),
-        radius: radius.to_degrees() + config.margin / 3600.0,
-    };
-
-    let mut discs: Vec<Exclusion> = Vec::new();
-    for catalogue in &config.catalogues {
-        let rows = reader.cone(catalogue, cone).with_context(|| {
-            format!(
-                "failed to read {} for chunk {index}",
-                catalogue.name
-            )
-        })?;
-        discs.extend(exclusions(
-            &catalogue.params,
-            &rows,
-            epoch,
-            config.fibre_radius,
-        ));
-    }
-
-    let max_radius = discs.iter().map(|d| d.radius).fold(0.0, f64::max);
+    let discs: Vec<Exclusion> = runner::read_sources(config, reader, epoch, &chunk)?
+        .into_iter()
+        .flatten()
+        .collect();
     Ok(Computed {
         mask: ChunkMask {
             chunk: index,
             mask: chunk.mask(&discs),
         },
         n_sources: discs.len(),
-        max_radius,
+        max_radius: runner::max_radius(&discs),
     })
-}
-
-/// Path of the file written during the run, renamed to `output` when it finishes.
-fn partial_path(output: &Path) -> PathBuf {
-    let mut name = output.as_os_str().to_owned();
-    name.push(".partial");
-    PathBuf::from(name)
 }
 
 /// Runs the `mask` command.
 pub fn run(config: &Config, options: &Options) -> anyhow::Result<()> {
-    if options.output.exists() && !options.overwrite {
-        bail!(
-            "{} already exists; use --overwrite to replace it",
-            options.output.display()
-        );
-    }
-    let epoch = config.epoch.unwrap_or_else(current_julian_year);
-    let chunks = chunk_list(config, options.chunks.as_deref())?;
+    runner::check_output(options)?;
+    let epoch = config.epoch.unwrap_or_else(runner::current_julian_year);
+    let chunks = runner::chunk_list(config, options.chunks.as_deref())?;
     let names: Vec<&str> = config.catalogues.iter().map(|c| c.name.as_str()).collect();
     log::info!(
         "Computing the mask at order {} in {} chunks of order {}, with fibre radius {}\" \
@@ -190,8 +80,8 @@ pub fn run(config: &Config, options: &Options) -> anyhow::Result<()> {
         names.join(", ")
     );
 
-    let readers = open_readers(config, options)?;
-    let partial = partial_path(&options.output);
+    let readers = runner::open_readers(config, options)?;
+    let partial = runner::partial_path(&options.output);
     let mut writer = MaskWriter::create(
         &partial,
         config.order,
@@ -199,89 +89,54 @@ pub fn run(config: &Config, options: &Options) -> anyhow::Result<()> {
         metadata(config, epoch, chunks.len())?,
     )?;
 
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(options.workers)
-        .build()?;
-    let batch_size = (options.workers * 4).max(1);
-    let warned = AtomicBool::new(false);
-    let start = Instant::now();
-    let mut last_log = Instant::now();
-    let (mut done, mut n_valid, mut n_pixels) = (0usize, 0u64, 0u64);
-
-    for batch in chunks.chunks(batch_size) {
-        let computed = pool.install(|| {
-            batch
-                .par_iter()
-                .map(|&index| compute_chunk(config, &readers, epoch, index))
-                .collect::<anyhow::Result<Vec<Computed>>>()
-        })?;
-
-        for result in &computed {
-            if result.max_radius > config.margin && !warned.swap(true, Ordering::Relaxed) {
-                log::warn!(
-                    "Chunk {} has a source with exclusion radius {:.1}\" larger than the \
-                     margin ({}\"): sources outside the margin may be missed. Increase margin.",
+    let mut warned = false;
+    let (mut n_valid, mut n_pixels) = (0u64, 0u64);
+    runner::process_chunks(
+        &chunks,
+        options.workers,
+        |index| compute_chunk(config, &readers, epoch, index),
+        |computed| {
+            for result in &computed {
+                runner::warn_margin(
+                    &mut warned,
                     result.mask.chunk,
                     result.max_radius,
-                    config.margin
+                    config.margin,
                 );
+                log::debug!(
+                    "Chunk {}: {} sources, {} valid pixels.",
+                    result.mask.chunk,
+                    result.n_sources,
+                    result.mask.n_valid()
+                );
+                n_valid += result.mask.n_valid();
+                n_pixels += result.mask.mask.len();
             }
-            log::debug!(
-                "Chunk {}: {} sources, {} valid pixels.",
-                result.mask.chunk,
-                result.n_sources,
-                result.mask.n_valid()
-            );
-            n_valid += result.mask.n_valid();
-            n_pixels += result.mask.mask.len();
-        }
-        let masks: Vec<ChunkMask> = computed.into_iter().map(|c| c.mask).collect();
-        writer.write(&masks)?;
-
-        done += batch.len();
-        if last_log.elapsed() >= PROGRESS_INTERVAL || done == chunks.len() {
-            last_log = Instant::now();
-            let elapsed = start.elapsed().as_secs_f64();
-            let remaining = elapsed / done as f64 * (chunks.len() - done) as f64;
-            log::info!(
-                "{done}/{} chunks ({:.1}%), {:.1}% valid; {} elapsed, {} remaining.",
-                chunks.len(),
-                100.0 * done as f64 / chunks.len() as f64,
-                100.0 * n_valid as f64 / n_pixels.max(1) as f64,
-                format_duration(elapsed),
-                format_duration(remaining)
-            );
-        }
-    }
+            let masks: Vec<ChunkMask> = computed.into_iter().map(|c| c.mask).collect();
+            writer.write(&masks)?;
+            Ok(format!(
+                ", {:.1}% valid",
+                100.0 * n_valid as f64 / n_pixels.max(1) as f64
+            ))
+        },
+    )?;
 
     writer.close()?;
-    std::fs::rename(&partial, &options.output).with_context(|| {
-        format!(
-            "failed to rename {} to {}",
-            partial.display(),
-            options.output.display()
-        )
-    })?;
+    runner::finish(&partial, &options.output)?;
     log::info!("Mask written to {}.", options.output.display());
     Ok(())
 }
 
-fn format_duration(seconds: f64) -> String {
-    let seconds = seconds.round() as u64;
-    format!(
-        "{}:{:02}:{:02}",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
     use cdshealpix::nested;
 
     use super::*;
     use crate::output::tests::read_mask;
+    use crate::runner::partial_path;
     use crate::sources::hats::tests::{TestSource, temp_dir, write_hats, write_parquet};
 
     fn options(output: PathBuf, chunks: Option<Vec<u64>>) -> Options {
@@ -293,24 +148,6 @@ mod tests {
             hats_cache_rows: 1000,
             connect_timeout: Duration::from_secs(1),
         }
-    }
-
-    #[test]
-    fn julian_year() {
-        let year = current_julian_year();
-        assert!(year > 2024.0 && year < 2200.0, "{year}");
-    }
-
-    #[test]
-    fn chunk_lists() {
-        let config =
-            Config::parse("source:\n  type: hats\n  root: /x\norder: 3\nchunk_order: 1\n").unwrap();
-        assert_eq!(chunk_list(&config, None).unwrap().len(), 48);
-        assert_eq!(
-            chunk_list(&config, Some(&[5, 2, 5])).unwrap(),
-            [2, 5]
-        );
-        assert!(chunk_list(&config, Some(&[48])).is_err());
     }
 
     /// Computes a small mask from a HATS and a Parquet catalogue and checks every pixel

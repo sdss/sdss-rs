@@ -21,6 +21,7 @@ log = { workspace = true }
 parquet = { workspace = true, features = ["zstd"] }
 rayon = { workspace = true }
 sdss-db = { workspace = true }
+sdss-knn = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_norway = { workspace = true }
