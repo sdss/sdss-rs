@@ -4,9 +4,14 @@
 use cdshealpix::{haversine_dist, nested};
 
 use crate::catalogue::Exclusion;
+use crate::config::PixelRule;
 
 /// Arcsec per radian.
 pub const ARCSEC_PER_RAD: f64 = 180.0 * 3600.0 / std::f64::consts::PI;
+
+/// Extra depth of the cone coverage with [`PixelRule::Overlap`], to reduce the pixels
+/// included that do not overlap the disc (as `fact=4` in `healpy.query_disc`).
+const OVERLAP_DELTA_DEPTH: u8 = 2;
 
 /// Factor applied to the largest centre-to-vertex distance of a cell to get the radius of
 /// a cone that contains all of it (the cell edges are not great circles).
@@ -63,9 +68,62 @@ impl Chunk {
         (lon, lat, radius * CONE_PADDING)
     }
 
-    /// The mask of the chunk: a bit per pixel, set if its centre is not within any of
-    /// the exclusion discs.
-    pub fn mask<'a>(&self, exclusions: impl IntoIterator<Item = &'a Exclusion>) -> Bitmap {
+    /// The mask of the chunk: a bit per pixel, set if the pixel is not excluded by any
+    /// source, following `rule`.
+    pub fn mask<'a>(
+        &self,
+        exclusions: impl IntoIterator<Item = &'a Exclusion>,
+        rule: PixelRule,
+    ) -> Bitmap {
+        match rule {
+            PixelRule::Centre => self.mask_centre(exclusions),
+            PixelRule::Overlap => self.mask_overlap(exclusions),
+        }
+    }
+
+    /// The mask with [`PixelRule::Overlap`]: the pixel that contains each source, and the
+    /// pixels that overlap the exclusion disc of each bright source, are not valid. The
+    /// coverage of the disc is approximate, so a few pixels near its edge that do not
+    /// overlap it may be excluded too.
+    fn mask_overlap<'a>(&self, exclusions: impl IntoIterator<Item = &'a Exclusion>) -> Bitmap {
+        let mut bitmap = Bitmap::full(self.n_pixels());
+        let (lon, lat, radius) = self.cone();
+        let first = self.first_pixel();
+        let shift = self.shift();
+        let delta_depth = OVERLAP_DELTA_DEPTH.min(cdshealpix::DEPTH_MAX - self.order);
+
+        for exclusion in exclusions {
+            let pixel = nested::hash(self.order, exclusion.lon, exclusion.lat);
+            if pixel >> shift == self.index {
+                bitmap.clear(pixel - first);
+            }
+            let disc = exclusion.radius / ARCSEC_PER_RAD;
+            if !exclusion.bright
+                || disc <= 0.0
+                || haversine_dist(lon, lat, exclusion.lon, exclusion.lat) > radius + disc
+            {
+                continue;
+            }
+            let coverage = nested::cone_coverage_approx_custom(
+                self.order,
+                delta_depth,
+                exclusion.lon,
+                exclusion.lat,
+                disc,
+            );
+            for pixel in coverage.flat_iter() {
+                if pixel >> shift == self.index {
+                    bitmap.clear(pixel - first);
+                }
+            }
+        }
+
+        bitmap
+    }
+
+    /// The mask with [`PixelRule::Centre`]: a pixel is not valid if its centre is within
+    /// any of the exclusion discs.
+    fn mask_centre<'a>(&self, exclusions: impl IntoIterator<Item = &'a Exclusion>) -> Bitmap {
         let mut bitmap = Bitmap::full(self.n_pixels());
         let (lon, lat, radius) = self.cone();
         let first = self.first_pixel();
@@ -183,12 +241,13 @@ mod tests {
                     lon: lon + (i as f64 - 10.0) * 0.0015,
                     lat: lat + (j as f64 - 10.0) * 0.0012,
                     radius: 1.0 + ((i * 7 + j * 13) % 60) as f64 * 3.0,
+                    bright: true,
                     mag: f64::NAN,
                 });
             }
         }
 
-        let bitmap = chunk.mask(&exclusions);
+        let bitmap = chunk.mask(&exclusions, PixelRule::Centre);
         let mut n_valid = 0;
         for bit in 0..chunk.n_pixels() {
             let (plon, plat) = nested::center(chunk.order, chunk.first_pixel() + bit);
@@ -208,18 +267,103 @@ mod tests {
         assert!(n_valid > 0 && n_valid < chunk.n_pixels());
     }
 
+    /// With the overlap rule, the pixels that contain a source and those whose centre is in
+    /// the disc of a bright source are excluded; the others excluded can overlap the disc
+    /// of a bright source (their centre is within the disc radius plus the distance from
+    /// the centre to their farthest vertex). Faint sources only exclude their pixel.
+    #[test]
+    fn overlap_rule() {
+        let chunk = Chunk::new(10782, 6, 13);
+        let (lon, lat, _) = chunk.cone();
+        let mut exclusions = Vec::new();
+        for i in 0..30 {
+            for j in 0..30 {
+                let bright = (i + j) % 4 == 0;
+                exclusions.push(Exclusion {
+                    lon: lon + (i as f64 - 15.0) * 0.0011 + j as f64 * 1e-5,
+                    lat: lat + (j as f64 - 15.0) * 0.0009,
+                    radius: if bright {
+                        5.0 + ((i * 7 + j * 13) % 20) as f64 * 3.0
+                    } else {
+                        1.0
+                    },
+                    bright,
+                    mag: f64::NAN,
+                });
+            }
+        }
+
+        let bitmap = chunk.mask(&exclusions, PixelRule::Overlap);
+        let mut n_excluded = 0;
+        for bit in 0..chunk.n_pixels() {
+            let pixel = chunk.first_pixel() + bit;
+            let (plon, plat) = nested::center(chunk.order, pixel);
+            let contains = exclusions
+                .iter()
+                .any(|e| nested::hash(chunk.order, e.lon, e.lat) == pixel);
+            let distance =
+                |e: &Exclusion| haversine_dist(plon, plat, e.lon, e.lat) * ARCSEC_PER_RAD;
+            let centre_in_disc = exclusions
+                .iter()
+                .any(|e| e.bright && distance(e) <= e.radius);
+            let vertex = nested::vertices(chunk.order, pixel)
+                .iter()
+                .map(|&(vlon, vlat)| haversine_dist(plon, plat, vlon, vlat) * ARCSEC_PER_RAD)
+                .fold(0.0, f64::max);
+            let near_disc = exclusions
+                .iter()
+                .any(|e| e.bright && distance(e) <= e.radius + vertex);
+            if contains || centre_in_disc {
+                assert!(!bitmap.get(bit), "pixel {bit} should be excluded");
+            }
+            if !bitmap.get(bit) {
+                assert!(contains || near_disc, "pixel {bit} excluded");
+                n_excluded += 1;
+            }
+        }
+        assert!(n_excluded > 0 && n_excluded < chunk.n_pixels());
+
+        // Faint sources do not exclude the pixels around theirs.
+        let faint: Vec<Exclusion> = exclusions.iter().filter(|e| !e.bright).copied().collect();
+        let bitmap = chunk.mask(&faint, PixelRule::Overlap);
+        let pixels: std::collections::HashSet<u64> = faint
+            .iter()
+            .map(|e| nested::hash(chunk.order, e.lon, e.lat))
+            .filter(|pixel| pixel >> chunk.shift() == chunk.index)
+            .collect();
+        assert_eq!(
+            chunk.n_pixels() - bitmap.count_ones(),
+            pixels.len() as u64
+        );
+    }
+
     #[test]
     fn single_pixel_chunk() {
         let chunk = Chunk::new(5, 2, 2);
         let (lon, lat) = nested::center(2, 5);
         let empty: Vec<Exclusion> = Vec::new();
-        assert_eq!(chunk.mask(&empty).as_bytes(), [1]);
+        assert_eq!(
+            chunk.mask(&empty, PixelRule::Centre).as_bytes(),
+            [1]
+        );
+        assert_eq!(
+            chunk.mask(&empty, PixelRule::Overlap).as_bytes(),
+            [1]
+        );
         let exclusion = Exclusion {
             lon,
             lat,
             radius: 1.0,
+            bright: false,
             mag: f64::NAN,
         };
-        assert_eq!(chunk.mask(&[exclusion]).as_bytes(), [0]);
+        assert_eq!(
+            chunk.mask(&[exclusion], PixelRule::Centre).as_bytes(),
+            [0]
+        );
+        assert_eq!(
+            chunk.mask(&[exclusion], PixelRule::Overlap).as_bytes(),
+            [0]
+        );
     }
 }

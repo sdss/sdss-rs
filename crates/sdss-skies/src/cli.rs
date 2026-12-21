@@ -27,9 +27,11 @@ pub enum Command {
 
 /// Computes an all-sky mask of the HEALPix pixels that are valid skies.
 ///
-/// A pixel is a valid sky if its centre is not within the fibre radius of any source of
-/// the catalogues, nor within the minimum separation of a bright source, as
-/// `is_valid_sky` in `target_selection`. The catalogues, their parameters and where they
+/// A pixel is not a valid sky if it contains a source of the catalogues or overlaps the
+/// exclusion disc of a bright source, as `get_sky_table` in `target_selection`. With
+/// `pixel_rule: centre`, it is not valid if its centre is within the fibre radius of any
+/// source or the minimum separation of a bright source, as `is_valid_sky`. The
+/// catalogues, their parameters and where they
 /// are read from (a database, HATS collections, or Parquet files) are defined in a YAML
 /// configuration file (see `config.example.yaml`).
 ///
@@ -50,7 +52,8 @@ pub struct MaskArgs {
 ///
 /// This replaces `create_sky_catalogue` in `target_selection`. The candidates are the
 /// centres of the HEALPix pixels at `order` (by default 15, nside 32768), and a candidate
-/// is a valid sky for a catalogue with the same rules as the mask. The sky is processed
+/// is a valid sky for a catalogue with the same rules (`pixel_rule`) as the mask. The sky
+/// is processed
 /// in chunks at `chunk_order` (by default 5, nside 32), each split in sampling pixels at
 /// `sampling.order` (by default 8, nside 256). In each sampling pixel, a number of skies
 /// is selected for each catalogue: first those selected for the reference catalogue that
@@ -97,7 +100,8 @@ pub struct RunArgs {
     #[arg(short, long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 
-    /// Fibre radius in arcsec, or APO or LCO. Overrides `fibre_radius`.
+    /// Fibre radius in arcsec, or APO or LCO. Overrides `fibre_radius`. Only used with
+    /// `pixel_rule: centre`.
     #[arg(long, value_name = "RADIUS", value_parser = parse_fibre_radius)]
     pub fibre_radius: Option<f64>,
 

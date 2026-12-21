@@ -5,7 +5,8 @@
 //! ```yaml
 //! order: 17                  # HEALPix order of the mask (15 for create-catalogue)
 //! chunk_order: 6             # HEALPix order of the chunks (5 for create-catalogue)
-//! fibre_radius: APO          # arcsec, or APO (1.0) or LCO (0.654)
+//! fibre_radius: APO          # arcsec, or APO (1.0) or LCO (0.654); only for centre
+//! pixel_rule: overlap        # or centre: which pixels a source excludes
 //! epoch: 2027.0              # Julian year; the current date if not set
 //! margin: 600                # arcsec; largest exclusion radius around a source
 //! output: skies_apo.parquet  # can also be given with --output
@@ -102,6 +103,20 @@ impl Kind {
     }
 }
 
+/// Which pixels a source excludes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PixelRule {
+    /// As `get_sky_table` in `target_selection`: the pixel that contains the source and,
+    /// for a bright source, every pixel that overlaps its exclusion disc. The fibre radius
+    /// is not used.
+    #[default]
+    Overlap,
+    /// As `is_valid_sky` in `target_selection`: the pixels whose centre is within the
+    /// exclusion radius of the source (the fibre radius, or larger for a bright source).
+    Centre,
+}
+
 /// A validated configuration.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Config {
@@ -109,6 +124,8 @@ pub struct Config {
     pub chunk_order: u8,
     /// Radius around any source in which a position is not a valid sky, in arcsec.
     pub fibre_radius: f64,
+    /// Which pixels a source excludes.
+    pub pixel_rule: PixelRule,
     /// Epoch to which the catalogue positions are propagated, as a Julian year. `None`
     /// is the current date.
     pub epoch: Option<f64>,
@@ -285,6 +302,7 @@ struct RawConfig {
     order: Option<u8>,
     chunk_order: Option<u8>,
     fibre_radius: Option<RawFibreRadius>,
+    pixel_rule: Option<PixelRule>,
     epoch: Option<f64>,
     margin: Option<f64>,
     output: Option<PathBuf>,
@@ -550,6 +568,7 @@ impl Config {
             order,
             chunk_order,
             fibre_radius,
+            pixel_rule: raw.pixel_rule.unwrap_or_default(),
             epoch: raw.epoch,
             margin,
             output: raw.output,
@@ -809,6 +828,7 @@ pub fn generate(names: &[String], kind: Kind) -> anyhow::Result<String> {
     config.insert("order".into(), order.into());
     config.insert("chunk_order".into(), chunk_order.into());
     config.insert("fibre_radius".into(), "APO".into());
+    config.insert("pixel_rule".into(), "overlap".into());
     config.insert("margin".into(), DEFAULT_MARGIN.into());
     if kind == Kind::Catalogue {
         let mut sampling = Mapping::new();
@@ -847,6 +867,7 @@ mod tests {
         assert_eq!(config.order, DEFAULT_ORDER);
         assert_eq!(config.chunk_order, DEFAULT_CHUNK_ORDER);
         assert_eq!(config.fibre_radius, APO_FIBRE_RADIUS);
+        assert_eq!(config.pixel_rule, PixelRule::Overlap);
         assert_eq!(config.margin, DEFAULT_MARGIN);
         assert_eq!(config.epoch, None);
         assert_eq!(config.catalogues.len(), DEFAULT_CATALOGUES.len());
@@ -886,6 +907,7 @@ mod tests {
     fn overrides_and_custom_catalogue() {
         let text = format!(
             "{DATABASE}order: 15\nchunk_order: 5\nfibre_radius: LCO\nepoch: 2027\n\
+             pixel_rule: centre\n\
              catalogues:\n  twomass_psc:\n    mag_threshold: 13\n  \
              mine:\n    ra_column: ra\n    dec_column: dec\n    table: s.mine\n"
         );
@@ -893,6 +915,7 @@ mod tests {
         assert_eq!(config.order, 15);
         assert_eq!(config.chunk_order, 5);
         assert_eq!(config.fibre_radius, LCO_FIBRE_RADIUS);
+        assert_eq!(config.pixel_rule, PixelRule::Centre);
         assert_eq!(config.epoch, Some(2027.0));
         assert_eq!(config.catalogues.len(), 2);
 
@@ -1005,6 +1028,8 @@ mod tests {
         assert!(Config::parse(&text).is_err());
         let text = format!("{DATABASE}ordr: 12\n");
         assert!(Config::parse(&text).is_err());
+        let text = format!("{DATABASE}pixel_rule: corner\n");
+        assert!(Config::parse(&text).is_err());
     }
 
     #[test]
@@ -1036,12 +1061,14 @@ mod tests {
                 config.order,
                 config.chunk_order,
                 config.fibre_radius,
+                config.pixel_rule,
                 config.margin
             ),
             (
                 defaults.order,
                 defaults.chunk_order,
                 defaults.fibre_radius,
+                defaults.pixel_rule,
                 defaults.margin
             )
         );

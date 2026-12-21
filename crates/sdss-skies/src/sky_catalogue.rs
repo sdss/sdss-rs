@@ -5,8 +5,8 @@
 //! the mask. The sky candidates are the pixels of each chunk at `order`, at their centres.
 //! For each catalogue, the sources in a cone that contains the chunk and a margin around
 //! it are read, their positions propagated to the epoch of the catalogue, and a candidate
-//! is valid if its centre is not within the exclusion radius of any source (see
-//! [`crate::catalogue`]). The distance to the nearest source (`sep_neighbour`) is computed
+//! is valid if it is not excluded by any source, following the pixel rule, as in the mask
+//! (see [`crate::catalogue`] and [`crate::config::PixelRule`]). The distance to the nearest source (`sep_neighbour`) is computed
 //! for the candidates that are considered for selection and for those in the output.
 //!
 //! The chunk is split in sampling pixels, the HEALPix cells at `sampling.order`, and in
@@ -35,7 +35,7 @@ use sdss_knn::SkyTree;
 
 use crate::catalogue::Exclusion;
 use crate::chunk::{ARCSEC_PER_RAD, Bitmap, Chunk};
-use crate::config::{Config, Sampling};
+use crate::config::{Config, PixelRule, Sampling};
 use crate::runner::{self, Options};
 use crate::sky_output::SkyWriter;
 use crate::sources::SourceReader;
@@ -126,8 +126,8 @@ struct CatalogueChunk {
 }
 
 impl CatalogueChunk {
-    fn new(chunk: &Chunk, discs: Vec<Exclusion>) -> anyhow::Result<Self> {
-        let valid = chunk.mask(&discs);
+    fn new(chunk: &Chunk, discs: Vec<Exclusion>, rule: PixelRule) -> anyhow::Result<Self> {
+        let valid = chunk.mask(&discs, rule);
         let coords: Vec<(f64, f64)> = discs.iter().map(|d| (d.lon, d.lat)).collect();
         let tree = if coords.is_empty() {
             None
@@ -229,7 +229,7 @@ fn select_chunk(
 ) -> anyhow::Result<Vec<Sky>> {
     let catalogues = discs
         .into_iter()
-        .map(|discs| CatalogueChunk::new(chunk, discs))
+        .map(|discs| CatalogueChunk::new(chunk, discs, config.pixel_rule))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let reference = sampling
         .reference
@@ -348,7 +348,7 @@ fn metadata(
             "reference": sampling.reference,
             "seed": seed,
         },
-        "pixel_rule": "centre",
+        "pixel_rule": config.pixel_rule,
         "fibre_radius": config.fibre_radius,
         "epoch": epoch,
         "margin": config.margin,
@@ -457,6 +457,7 @@ mod tests {
             lon,
             lat,
             radius,
+            bright: true,
             mag: 12.0,
         }
     }
@@ -586,7 +587,7 @@ mod tests {
                 discs.push(disc(plon + 1e-5, plat, 30.0));
             }
         }
-        let catalogue = CatalogueChunk::new(&chunk, discs).unwrap();
+        let catalogue = CatalogueChunk::new(&chunk, discs, PixelRule::Centre).unwrap();
         let (mut near, mut far) = (0, 0);
         for seed in 0..50 {
             let mut rng = Rng::stream(seed, 0, 0);

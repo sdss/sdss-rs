@@ -11,8 +11,14 @@ order: 15
 chunk_order: 5
 
 # Radius around every source in which a position is not a valid sky, in arcsec, or APO
-# (1.0) or LCO (0.654).
+# (1.0) or LCO (0.654). Only used with pixel_rule: centre.
 fibre_radius: APO
+
+# Which pixels a source excludes: overlap (as get_sky_table in target_selection; the
+# pixel that contains each source, and every pixel that overlaps the exclusion disc of a
+# bright source) or centre (as is_valid_sky; the pixels whose centre is within the fibre
+# radius of a source, or within the exclusion disc of a bright source).
+pixel_rule: overlap
 
 # Epoch to which the catalogue positions are propagated with their proper motions, as a
 # Julian year. The current date if not set.

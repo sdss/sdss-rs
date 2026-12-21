@@ -4,8 +4,8 @@
 //! The sky is split in chunks, the HEALPix cells at `chunk_order`, which are computed in
 //! parallel. For each chunk, the sources of every catalogue in a cone that contains the
 //! chunk and a margin around it are read, their positions propagated to the epoch of the
-//! mask, and every pixel whose centre is within the exclusion radius of a source is
-//! marked as not a valid sky (see [`crate::catalogue`]). The chunks are written in order
+//! mask, and the pixels each source excludes, following the pixel rule, are marked as not
+//! valid skies (see [`crate::catalogue`] and [`crate::config::PixelRule`]). The chunks are written in order
 //! to a Parquet file (see [`crate::output`]).
 
 use crate::catalogue::Exclusion;
@@ -21,7 +21,7 @@ fn metadata(config: &Config, epoch: f64, n_chunks: usize) -> anyhow::Result<Stri
         "version": env!("CARGO_PKG_VERSION"),
         "order": config.order,
         "chunk_order": config.chunk_order,
-        "pixel_rule": "centre",
+        "pixel_rule": config.pixel_rule,
         "bit_order": "little",
         "fibre_radius": config.fibre_radius,
         "epoch": epoch,
@@ -57,7 +57,7 @@ fn compute_chunk(
     Ok(Computed {
         mask: ChunkMask {
             chunk: index,
-            mask: chunk.mask(&discs),
+            mask: chunk.mask(&discs, config.pixel_rule),
         },
         n_sources: discs.len(),
         max_radius: runner::max_radius(&discs),
@@ -176,6 +176,7 @@ mod tests {
         let order = 11;
         let text = format!(
             "order: {order}\nchunk_order: {chunk_order}\nfibre_radius: 30\nepoch: 2030\n\
+             pixel_rule: centre\n\
              margin: 200\nsource:\n  type: hats\n  root: {root}\ncatalogues:\n  \
              hats_cat:\n    ra_column: ra\n    dec_column: dec\n    mag_column: mag\n    \
              mag_threshold: 10\n  pq_cat:\n    ra_column: ra\n    dec_column: dec\n    \
@@ -199,6 +200,7 @@ mod tests {
         assert_eq!(orders, [(order, chunk_order); 3]);
         assert_eq!(metadata["order"], order);
         assert_eq!(metadata["fibre_radius"], 30.0);
+        assert_eq!(metadata["pixel_rule"], "centre");
         assert_eq!(metadata["complete"], false);
         assert_eq!(
             metadata["catalogues"].as_array().unwrap().len(),
