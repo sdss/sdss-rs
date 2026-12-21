@@ -1,0 +1,552 @@
+//! A minimal S3 client, with the two requests the watchdog needs: `PUT` an object and
+//! `HEAD` it to check that it was stored. Requests are signed with AWS Signature Version
+//! 4, which is supported by AWS and by most S3-compatible services.
+
+use std::fmt;
+use std::str::FromStr;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::{Digest, Sha256};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+/// The SHA-256 of an empty payload, for requests without a body.
+const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// Credentials to sign the requests.
+#[derive(Clone)]
+pub struct Credentials {
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: Option<String>,
+}
+
+impl Credentials {
+    /// Reads the credentials from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and,
+    /// optionally, `AWS_SESSION_TOKEN`.
+    pub fn from_env() -> anyhow::Result<Self> {
+        let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        let (Some(access_key_id), Some(secret_access_key)) = (
+            var("AWS_ACCESS_KEY_ID"),
+            var("AWS_SECRET_ACCESS_KEY"),
+        ) else {
+            bail!("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set");
+        };
+        Ok(Self {
+            access_key_id,
+            secret_access_key,
+            session_token: var("AWS_SESSION_TOKEN"),
+        })
+    }
+}
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credentials")
+            .field("access_key_id", &self.access_key_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A bucket and an optional prefix for the keys, given as `s3://bucket[/prefix]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BucketUrl {
+    pub bucket: String,
+    /// Prefix of the keys, without leading or trailing slashes. May be empty.
+    pub prefix: String,
+}
+
+impl BucketUrl {
+    /// The key of `path` under the prefix.
+    pub fn key(&self, path: &str) -> String {
+        if self.prefix.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{}/{path}", self.prefix)
+        }
+    }
+}
+
+impl FromStr for BucketUrl {
+    type Err = anyhow::Error;
+
+    fn from_str(url: &str) -> anyhow::Result<Self> {
+        let Some(rest) = url.strip_prefix("s3://") else {
+            bail!("invalid bucket URL {url:?}: it must start with s3://");
+        };
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-_".contains(c);
+        if bucket.is_empty() || !bucket.chars().all(valid) {
+            bail!("invalid bucket name in {url:?}");
+        }
+        Ok(Self {
+            bucket: bucket.to_owned(),
+            prefix: prefix.trim_matches('/').to_owned(),
+        })
+    }
+}
+
+impl fmt::Display for BucketUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "s3://{}", self.bucket)?;
+        if !self.prefix.is_empty() {
+            write!(f, "/{}", self.prefix)?;
+        }
+        Ok(())
+    }
+}
+
+/// The scheme and authority (host and, if not the default, port) of the S3 service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    scheme: &'static str,
+    authority: String,
+}
+
+impl Endpoint {
+    /// The AWS endpoint of a region.
+    pub fn aws(region: &str) -> Self {
+        Self {
+            scheme: "https",
+            authority: format!("s3.{region}.amazonaws.com"),
+        }
+    }
+}
+
+impl FromStr for Endpoint {
+    type Err = anyhow::Error;
+
+    fn from_str(url: &str) -> anyhow::Result<Self> {
+        let (scheme, rest) = if let Some(rest) = url.strip_prefix("https://") {
+            ("https", rest)
+        } else if let Some(rest) = url.strip_prefix("http://") {
+            ("http", rest)
+        } else {
+            bail!("invalid endpoint URL {url:?}: it must start with https:// or http://");
+        };
+        let authority = rest.trim_end_matches('/');
+        if authority.is_empty() || authority.contains(['/', '?', '#', '@']) {
+            bail!("invalid endpoint URL {url:?}: it must be only a scheme, host and port");
+        }
+        // The Host header, and thus the signature, omit the default port.
+        let default_port = if scheme == "https" { ":443" } else { ":80" };
+        let authority = authority.strip_suffix(default_port).unwrap_or(authority);
+        Ok(Self {
+            scheme,
+            authority: authority.to_ascii_lowercase(),
+        })
+    }
+}
+
+/// Metadata of a stored object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectInfo {
+    pub size: u64,
+    /// The ETag, without quotes.
+    pub etag: Option<String>,
+}
+
+/// A client for a bucket.
+pub struct Client {
+    agent: ureq::Agent,
+    bucket: BucketUrl,
+    endpoint: Endpoint,
+    path_style: bool,
+    region: String,
+    credentials: Credentials,
+}
+
+impl Client {
+    /// Creates a client. With `path_style`, objects are addressed as
+    /// `<endpoint>/<bucket>/<key>`, otherwise as `<bucket>.<endpoint>/<key>`.
+    pub fn new(
+        bucket: BucketUrl,
+        endpoint: Endpoint,
+        path_style: bool,
+        region: String,
+        credentials: Credentials,
+        timeout: Duration,
+    ) -> Self {
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
+            .build();
+        let agent = ureq::Agent::config_builder()
+            .tls_config(tls)
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .user_agent(concat!(
+                env!("CARGO_PKG_NAME"),
+                "/",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .build()
+            .into();
+        Self {
+            agent,
+            bucket,
+            endpoint,
+            path_style,
+            region,
+            credentials,
+        }
+    }
+
+    pub fn bucket(&self) -> &BucketUrl {
+        &self.bucket
+    }
+
+    /// The host and the encoded path of an object.
+    fn locate(&self, key: &str) -> (String, String) {
+        let key = uri_encode(key, false);
+        if self.path_style {
+            (
+                self.endpoint.authority.clone(),
+                format!("/{}/{key}", self.bucket.bucket),
+            )
+        } else {
+            (
+                format!(
+                    "{}.{}",
+                    self.bucket.bucket, self.endpoint.authority
+                ),
+                format!("/{key}"),
+            )
+        }
+    }
+
+    /// Signs a request for `key`, returning its URL and headers.
+    fn prepare(
+        &self,
+        method: &str,
+        key: &str,
+        payload_sha256: &str,
+        extra_headers: &[(&str, String)],
+    ) -> (String, Vec<(String, String)>) {
+        let (host, path) = self.locate(key);
+        let amz_date = jiff::Timestamp::now()
+            .strftime("%Y%m%dT%H%M%SZ")
+            .to_string();
+        let mut headers: Vec<(String, String)> = vec![
+            ("host".to_owned(), host.clone()),
+            (
+                "x-amz-content-sha256".to_owned(),
+                payload_sha256.to_owned(),
+            ),
+            ("x-amz-date".to_owned(), amz_date.clone()),
+        ];
+        if let Some(token) = &self.credentials.session_token {
+            headers.push(("x-amz-security-token".to_owned(), token.clone()));
+        }
+        headers.extend(
+            extra_headers
+                .iter()
+                .map(|(name, value)| (name.to_ascii_lowercase(), value.clone())),
+        );
+        headers.sort();
+        let authorization = authorization(
+            &self.credentials,
+            &self.region,
+            method,
+            &path,
+            &headers,
+            payload_sha256,
+            &amz_date,
+        );
+        headers.push(("authorization".to_owned(), authorization));
+        // ureq sets the Host header from the URL.
+        headers.retain(|(name, _)| name != "host");
+        let url = format!("{}://{host}{path}", self.endpoint.scheme);
+        (url, headers)
+    }
+
+    /// Uploads an object. `md5` is sent as `Content-MD5` and `sha256` as the signed
+    /// payload hash, so the server rejects the upload if the body does not match them.
+    pub fn put_object(
+        &self,
+        key: &str,
+        body: &[u8],
+        md5: &[u8],
+        sha256: &str,
+    ) -> anyhow::Result<()> {
+        let (url, headers) = self.prepare(
+            "PUT",
+            key,
+            sha256,
+            &[("content-md5", base64(md5))],
+        );
+        let mut request = self.agent.put(&url);
+        for (name, value) in &headers {
+            request = request.header(name, value);
+        }
+        let mut response = request
+            .send(body)
+            .with_context(|| format!("PUT {url} failed"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.body_mut().read_to_string().unwrap_or_default();
+            bail!(
+                "PUT {url} failed with status {status}: {}",
+                error_message(&body)
+            );
+        }
+        Ok(())
+    }
+
+    /// Returns the metadata of an object, or `None` if it does not exist.
+    pub fn head_object(&self, key: &str) -> anyhow::Result<Option<ObjectInfo>> {
+        let (url, headers) = self.prepare("HEAD", key, EMPTY_SHA256, &[]);
+        let mut request = self.agent.head(&url);
+        for (name, value) in &headers {
+            request = request.header(name, value);
+        }
+        let response = request
+            .call()
+            .with_context(|| format!("HEAD {url} failed"))?;
+        let status = response.status();
+        if status == 404 {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            bail!("HEAD {url} failed with status {status}");
+        }
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+        };
+        let size = header("content-length")
+            .and_then(|value| value.parse().ok())
+            .with_context(|| format!("HEAD {url}: no valid Content-Length in the response"))?;
+        let etag = header("etag").map(|etag| etag.trim_matches('"').to_owned());
+        Ok(Some(ObjectInfo { size, etag }))
+    }
+}
+
+/// The `Authorization` header of a request. `headers` are the signed headers, with
+/// lowercase names and sorted by name; `canonical_uri` is the encoded path.
+fn authorization(
+    credentials: &Credentials,
+    region: &str,
+    method: &str,
+    canonical_uri: &str,
+    headers: &[(String, String)],
+    payload_sha256: &str,
+    amz_date: &str,
+) -> String {
+    let date = &amz_date[..8];
+    let scope = format!("{date}/{region}/s3/aws4_request");
+    let canonical_headers: String = headers
+        .iter()
+        .map(|(name, value)| format!("{name}:{}\n", value.trim()))
+        .collect();
+    let signed_headers = headers
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(";");
+    let canonical_request = format!(
+        "{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_sha256}"
+    );
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
+        hex(&Sha256::digest(canonical_request.as_bytes()))
+    );
+    let key = format!("AWS4{}", credentials.secret_access_key);
+    let key = hmac_sha256(key.as_bytes(), date.as_bytes());
+    let key = hmac_sha256(&key, region.as_bytes());
+    let key = hmac_sha256(&key, b"s3");
+    let key = hmac_sha256(&key, b"aws4_request");
+    let signature = hex(&hmac_sha256(&key, string_to_sign.as_bytes()));
+    format!(
+        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, \
+         Signature={signature}",
+        credentials.access_key_id
+    )
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+/// Lowercase hexadecimal representation of bytes.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Standard base64 encoding, with padding.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| {
+            n | u32::from(b) << (16 - 8 * i)
+        });
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// URI-encodes a string as required by Signature Version 4: everything but unreserved
+/// characters, and `/` only if `encode_slash`.
+fn uri_encode(value: &str, encode_slash: bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || (b == b'/' && !encode_slash) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The code and message of an S3 XML error response, or the start of the body.
+fn error_message(body: &str) -> String {
+    let element = |name: &str| {
+        let start = body.find(&format!("<{name}>"))? + name.len() + 2;
+        let end = start + body[start..].find(&format!("</{name}>"))?;
+        Some(&body[start..end])
+    };
+    match (element("Code"), element("Message")) {
+        (Some(code), Some(message)) => format!("{code}: {message}"),
+        (Some(code), None) => code.to_owned(),
+        _ => body.chars().take(200).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn example_credentials() -> Credentials {
+        Credentials {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".to_owned(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_owned(),
+            session_token: None,
+        }
+    }
+
+    /// The `GET` object example of the AWS Signature Version 4 documentation.
+    #[test]
+    fn signature_get_example() {
+        let headers = [
+            ("host", "examplebucket.s3.amazonaws.com"),
+            ("range", "bytes=0-9"),
+            ("x-amz-content-sha256", EMPTY_SHA256),
+            ("x-amz-date", "20130524T000000Z"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let authorization = authorization(
+            &example_credentials(),
+            "us-east-1",
+            "GET",
+            "/test.txt",
+            &headers,
+            EMPTY_SHA256,
+            "20130524T000000Z",
+        );
+        assert_eq!(
+            authorization,
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, \
+             SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, \
+             Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+        );
+    }
+
+    #[test]
+    fn bucket_url() {
+        let url: BucketUrl = "s3://sdss-bucket/some/prefix/".parse().unwrap();
+        assert_eq!(url.bucket, "sdss-bucket");
+        assert_eq!(url.prefix, "some/prefix");
+        assert_eq!(url.key("a/b.parquet"), "some/prefix/a/b.parquet");
+        assert_eq!(url.to_string(), "s3://sdss-bucket/some/prefix");
+
+        let url: BucketUrl = "s3://sdss-bucket".parse().unwrap();
+        assert_eq!(url.prefix, "");
+        assert_eq!(url.key("a/b.parquet"), "a/b.parquet");
+        assert_eq!(url.to_string(), "s3://sdss-bucket");
+
+        assert!("https://sdss-bucket".parse::<BucketUrl>().is_err());
+        assert!("s3://".parse::<BucketUrl>().is_err());
+        assert!("s3://Bucket".parse::<BucketUrl>().is_err());
+    }
+
+    #[test]
+    fn endpoint() {
+        let endpoint: Endpoint = "https://S3.example.org:443/".parse().unwrap();
+        assert_eq!(endpoint.scheme, "https");
+        assert_eq!(endpoint.authority, "s3.example.org");
+        let endpoint: Endpoint = "http://127.0.0.1:9000".parse().unwrap();
+        assert_eq!(endpoint.scheme, "http");
+        assert_eq!(endpoint.authority, "127.0.0.1:9000");
+        assert!("s3.example.org".parse::<Endpoint>().is_err());
+        assert!("https://s3.example.org/path".parse::<Endpoint>().is_err());
+        assert_eq!(
+            Endpoint::aws("us-west-2").authority,
+            "s3.us-west-2.amazonaws.com"
+        );
+    }
+
+    #[test]
+    fn locate() {
+        let client = |path_style| {
+            Client::new(
+                "s3://bucket/prefix".parse().unwrap(),
+                "https://s3.example.org".parse().unwrap(),
+                path_style,
+                "us-east-1".to_owned(),
+                example_credentials(),
+                Duration::from_secs(1),
+            )
+        };
+        assert_eq!(
+            client(true).locate("a b/c.parquet"),
+            (
+                "s3.example.org".to_owned(),
+                "/bucket/a%20b/c.parquet".to_owned()
+            )
+        );
+        assert_eq!(
+            client(false).locate("a/c.parquet"),
+            (
+                "bucket.s3.example.org".to_owned(),
+                "/a/c.parquet".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn encodings() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xff, 0xfe, 0xfd, 0xfc]), "//79/A==");
+        assert_eq!(hex(&[0x00, 0xab, 0x10]), "00ab10");
+        assert_eq!(
+            uri_encode("a/b c~$.txt", false),
+            "a/b%20c~%24.txt"
+        );
+        assert_eq!(uri_encode("a/b", true), "a%2Fb");
+    }
+
+    #[test]
+    fn error_messages() {
+        let body = "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code>\
+                    <Message>Access Denied</Message></Error>";
+        assert_eq!(error_message(body), "AccessDenied: Access Denied");
+        assert_eq!(error_message("oops"), "oops");
+    }
+}

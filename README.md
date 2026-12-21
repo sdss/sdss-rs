@@ -6,6 +6,7 @@ A collection of Rust-based tools for SDSS-VI, organised as a single Cargo worksp
 
 | Crate | Type | Description |
 | --- | --- | --- |
+| [`sdss-confsummary-s3-watchdog`](crates/sdss-confsummary-s3-watchdog/) | binary | Watch a directory for Parquet confSummary files and move them to an S3 bucket. |
 | [`sdss-copy-design`](crates/sdss-copy-design/) | binary | Copy SDSS-V designs from sdss5db to sdss6db, matching their targets to the SDSS-VI catalogue. |
 | [`sdss-db`](crates/sdss-db/) | library | General PostgreSQL tools for the SDSS databases. |
 | [`sdss-db-replication-dashboard`](crates/sdss-db-replication-dashboard/) | binary | Monitor the status of SDSS-VI database replication. |
