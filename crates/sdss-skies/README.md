@@ -74,11 +74,13 @@ The output is a Parquet file with a row per chunk:
 
 | Column | Type | Description |
 | --- | --- | --- |
+| `order` | uint8 | HEALPix order of the pixels of the mask (the same in every row). |
+| `chunk_order` | uint8 | HEALPix order of the chunks (the same in every row). |
 | `chunk` | uint64 | NESTED index of the chunk at `chunk_order`. |
 | `n_valid` | uint64 | Number of valid sky pixels in the chunk. |
 | `mask` | binary | Bitmap of the `4^(order - chunk_order)` pixels of the chunk in NESTED order, least significant bit first (as `numpy.unpackbits(..., bitorder="little")`); a bit is set if the pixel is a valid sky. Empty if all or none of the pixels are valid. |
 
-The file metadata has, in the `sdss_skies` key, a JSON object with the orders, the fibre radius, the epoch, the margin, the catalogues and their parameters, and whether the mask covers the whole sky (`complete`). At order 17 and with the built-in catalogues, a full-sky mask is about 5–6 GB.
+The `order` and `chunk_order` columns make each row self-describing, also if the table is copied without the Parquet metadata. The file metadata has, in the `sdss_skies` key, a JSON object with the orders, the fibre radius, the epoch, the margin, the catalogues and their parameters, and whether the mask covers the whole sky (`complete`). At order 17 and with the built-in catalogues, a full-sky mask is about 5–6 GB.
 
 To check if positions are valid skies in Python:
 

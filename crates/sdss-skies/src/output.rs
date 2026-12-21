@@ -2,6 +2,8 @@
 //!
 //! | Column | Type | Description |
 //! | --- | --- | --- |
+//! | `order` | uint8 | HEALPix order of the pixels of the mask (the same in every row). |
+//! | `chunk_order` | uint8 | HEALPix order of the chunks (the same in every row). |
 //! | `chunk` | uint64 | NESTED index of the chunk at `chunk_order`. |
 //! | `n_valid` | uint64 | Number of valid sky pixels in the chunk. |
 //! | `mask` | binary | Bitmap of the `4^(order - chunk_order)` pixels of the chunk, in NESTED order, least significant bit first; a bit is set if the pixel is a valid sky. Empty if all or none of the pixels are valid. |
@@ -17,7 +19,7 @@ use anyhow::Context;
 use parquet::basic::{
     Compression, IntType, LogicalType, Repetition, Type as PhysicalType, ZstdLevel,
 };
-use parquet::data_type::{ByteArray, ByteArrayType, Int64Type};
+use parquet::data_type::{ByteArray, ByteArrayType, Int32Type, Int64Type};
 use parquet::file::metadata::KeyValue;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use parquet::file::writer::SerializedFileWriter;
@@ -54,18 +56,26 @@ impl ChunkMask {
 /// Writes the mask file, a row group per call to [`MaskWriter::write`].
 pub struct MaskWriter {
     writer: SerializedFileWriter<File>,
+    order: u8,
+    chunk_order: u8,
 }
 
 impl MaskWriter {
-    /// Creates the file, with `metadata` (JSON) in the [`METADATA_KEY`] of the metadata.
-    pub fn create(path: &Path, metadata: String) -> anyhow::Result<Self> {
+    /// Creates the file for a mask at `order` in chunks at `chunk_order`, with `metadata`
+    /// (JSON) in the [`METADATA_KEY`] of the metadata.
+    pub fn create(
+        path: &Path,
+        order: u8,
+        chunk_order: u8,
+        metadata: String,
+    ) -> anyhow::Result<Self> {
         let file =
             File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
-        let unsigned = |name: &str| {
-            Type::primitive_type_builder(name, PhysicalType::INT64)
+        let unsigned = |name: &str, physical: PhysicalType, bit_width: i8| {
+            Type::primitive_type_builder(name, physical)
                 .with_repetition(Repetition::REQUIRED)
                 .with_logical_type(Some(LogicalType::Integer(IntType {
-                    bit_width: 64,
+                    bit_width,
                     is_signed: false,
                 })))
                 .build()
@@ -75,8 +85,10 @@ impl MaskWriter {
             .build()?;
         let schema = Type::group_type_builder("schema")
             .with_fields(vec![
-                Arc::new(unsigned("chunk")?),
-                Arc::new(unsigned("n_valid")?),
+                Arc::new(unsigned("order", PhysicalType::INT32, 8)?),
+                Arc::new(unsigned("chunk_order", PhysicalType::INT32, 8)?),
+                Arc::new(unsigned("chunk", PhysicalType::INT64, 64)?),
+                Arc::new(unsigned("n_valid", PhysicalType::INT64, 64)?),
                 Arc::new(mask),
             ])
             .build()?;
@@ -92,7 +104,11 @@ impl MaskWriter {
             )]))
             .build();
         let writer = SerializedFileWriter::new(file, Arc::new(schema), Arc::new(properties))?;
-        Ok(Self { writer })
+        Ok(Self {
+            writer,
+            order,
+            chunk_order,
+        })
     }
 
     /// Writes the masks of some chunks as a row group.
@@ -100,6 +116,10 @@ impl MaskWriter {
         if masks.is_empty() {
             return Ok(());
         }
+        let n_pixels = 1u64 << (2 * u32::from(self.order - self.chunk_order));
+        debug_assert!(masks.iter().all(|m| m.mask.len() == n_pixels));
+        let orders = vec![i32::from(self.order); masks.len()];
+        let chunk_orders = vec![i32::from(self.chunk_order); masks.len()];
         let chunks: Vec<i64> = masks.iter().map(|m| m.chunk as i64).collect();
         let n_valid: Vec<i64> = masks.iter().map(|m| m.n_valid() as i64).collect();
         let bytes: Vec<ByteArray> = masks
@@ -108,6 +128,13 @@ impl MaskWriter {
             .collect();
 
         let mut group = self.writer.next_row_group()?;
+        for values in [&orders, &chunk_orders] {
+            let mut column = group.next_column()?.context("missing column")?;
+            column
+                .typed::<Int32Type>()
+                .write_batch(values, None, None)?;
+            column.close()?;
+        }
         for values in [&chunks, &n_valid] {
             let mut column = group.next_column()?.context("missing column")?;
             column
@@ -141,8 +168,9 @@ pub mod tests {
     /// A row of the mask file: chunk, n_valid and mask bytes.
     pub type Row = (u64, u64, Vec<u8>);
 
-    /// Reads a mask file: its metadata and rows.
-    pub fn read_mask(path: &Path) -> (serde_json::Value, Vec<Row>) {
+    /// Reads a mask file: its metadata, the `order` and `chunk_order` of each row, and
+    /// the rest of the rows.
+    pub fn read_mask(path: &Path) -> (serde_json::Value, Vec<(u8, u8)>, Vec<Row>) {
         let reader = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
         let metadata = reader
             .metadata()
@@ -153,7 +181,7 @@ pub mod tests {
             .find(|kv| kv.key == METADATA_KEY)
             .and_then(|kv| kv.value.clone())
             .unwrap();
-        let rows = reader
+        let (orders, rows) = reader
             .get_row_iter(None)
             .unwrap()
             .map(|row| {
@@ -161,15 +189,24 @@ pub mod tests {
                 let fields: Vec<&Field> = row.get_column_iter().map(|(_, f)| f).collect();
                 match fields[..] {
                     [
+                        Field::UByte(order),
+                        Field::UByte(chunk_order),
                         Field::ULong(chunk),
                         Field::ULong(n_valid),
                         Field::Bytes(mask),
-                    ] => (*chunk, *n_valid, mask.data().to_vec()),
+                    ] => (
+                        (*order, *chunk_order),
+                        (*chunk, *n_valid, mask.data().to_vec()),
+                    ),
                     _ => panic!("unexpected row {row:?}"),
                 }
             })
-            .collect();
-        (serde_json::from_str(&metadata).unwrap(), rows)
+            .unzip();
+        (
+            serde_json::from_str(&metadata).unwrap(),
+            orders,
+            rows,
+        )
     }
 
     #[test]
@@ -184,7 +221,7 @@ pub mod tests {
             empty.clear(bit);
         }
 
-        let mut writer = MaskWriter::create(&path, r#"{"order": 3}"#.to_owned()).unwrap();
+        let mut writer = MaskWriter::create(&path, 5, 2, r#"{"order": 5}"#.to_owned()).unwrap();
         writer
             .write(&[
                 ChunkMask {
@@ -205,8 +242,9 @@ pub mod tests {
             .unwrap();
         writer.close().unwrap();
 
-        let (metadata, rows) = read_mask(&path);
-        assert_eq!(metadata["order"], 3);
+        let (metadata, orders, rows) = read_mask(&path);
+        assert_eq!(metadata["order"], 5);
+        assert_eq!(orders, [(5, 2); 3]);
         assert_eq!(
             rows,
             [

@@ -192,7 +192,12 @@ pub fn run(config: &Config, options: &Options) -> anyhow::Result<()> {
 
     let readers = open_readers(config, options)?;
     let partial = partial_path(&options.output);
-    let mut writer = MaskWriter::create(&partial, metadata(config, epoch, chunks.len())?)?;
+    let mut writer = MaskWriter::create(
+        &partial,
+        config.order,
+        config.chunk_order,
+        metadata(config, epoch, chunks.len())?,
+    )?;
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(options.workers)
@@ -353,7 +358,8 @@ mod tests {
         run(&config, &options(output.clone(), Some(chunks))).unwrap();
         assert!(!partial_path(&output).exists());
 
-        let (metadata, rows) = read_mask(&output);
+        let (metadata, orders, rows) = read_mask(&output);
+        assert_eq!(orders, [(order, chunk_order); 3]);
         assert_eq!(metadata["order"], order);
         assert_eq!(metadata["fibre_radius"], 30.0);
         assert_eq!(metadata["complete"], false);
