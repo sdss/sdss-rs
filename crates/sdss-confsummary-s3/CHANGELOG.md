@@ -1,0 +1,10 @@
+# Changelog
+
+## Next release
+
+### 🚀 New
+
+- [#2](https://github.com/sdss/sdss-rs/pull/2), [#3](https://github.com/sdss/sdss-rs/pull/3): Initial version, with three commands:
+  - `watch` watches a directory for Parquet `confSummary` files and moves them to an S3 bucket, under `summary_files/<observatory>/<NNN>XXX/<NNNN>XX/`, deleting each file once the object in the bucket is confirmed to match it.
+  - `sync` copies the contents of the bucket to a local directory, downloading only the objects that are new or whose size or modification time differ from the local copy.
+  - `check` tests the connection to the bucket and that the credentials can write to it.
