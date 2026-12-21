@@ -85,6 +85,11 @@ fn prepare(args: RunArgs, kind: Kind) -> anyhow::Result<Option<(Config, Options)
         }
         config.epoch = Some(epoch);
     }
+    match args.row_group_size {
+        Some(0) => bail!("--row-group-size must be at least 1"),
+        Some(size) => config.row_group_size = size,
+        None => {}
+    }
     let Some(output) = args.output.or_else(|| config.output.clone()) else {
         bail!("no output file: set output in the configuration or use --output");
     };

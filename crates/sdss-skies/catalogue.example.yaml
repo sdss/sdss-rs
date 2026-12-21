@@ -32,6 +32,10 @@ margin: 600
 # Output Parquet file (not a default). Can also be given with --output.
 output: skies.parquet
 
+# Number of chunks per row group of the output file, each with up to n_skies rows per
+# catalogue. Can also be given with --row-group-size.
+row_group_size: 64
+
 sampling:
   # HEALPix order of the pixels in which the skies are sampled (order 8, nside 256). The
   # output has a down_pix column with the sampling pixel of each sky.

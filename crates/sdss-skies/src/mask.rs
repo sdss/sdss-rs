@@ -86,6 +86,7 @@ pub fn run(config: &Config, options: &Options) -> anyhow::Result<()> {
         &partial,
         config.order,
         config.chunk_order,
+        config.row_group_size,
         metadata(config, epoch, chunks.len())?,
     )?;
 
@@ -112,8 +113,7 @@ pub fn run(config: &Config, options: &Options) -> anyhow::Result<()> {
                 n_valid += result.mask.n_valid();
                 n_pixels += result.mask.mask.len();
             }
-            let masks: Vec<ChunkMask> = computed.into_iter().map(|c| c.mask).collect();
-            writer.write(&masks)?;
+            writer.write(computed.into_iter().map(|c| c.mask).collect())?;
             Ok(format!(
                 ", {:.1}% valid",
                 100.0 * n_valid as f64 / n_pixels.max(1) as f64

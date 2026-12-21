@@ -417,7 +417,7 @@ pub fn run(config: &Config, options: &Options) -> anyhow::Result<()> {
                 );
                 n_skies += result.skies.len();
             }
-            writer.write(&computed)?;
+            writer.write(computed)?;
             Ok(format!(", {n_skies} skies"))
         },
     )?;
@@ -630,6 +630,7 @@ mod tests {
 
         let text = format!(
             "order: 11\nchunk_order: 5\nfibre_radius: 30\nepoch: 2030\nmargin: 200\n\
+             row_group_size: 2\n\
              sampling:\n  order: 6\n  n_skies: 8\n  reference: hats_cat\n  seed: 1\n\
              source:\n  type: hats\n  root: {root}\ncatalogues:\n  \
              hats_cat:\n    alias: hc\n    ra_column: ra\n    dec_column: dec\n    \
@@ -653,6 +654,14 @@ mod tests {
         assert!(!runner::partial_path(&output).exists());
 
         let (metadata, columns, rows) = read_skies(&output);
+        // Three chunks in row groups of two.
+        let reader =
+            parquet::file::reader::SerializedFileReader::new(std::fs::File::open(&output).unwrap())
+                .unwrap();
+        assert_eq!(
+            parquet::file::reader::FileReader::metadata(&reader).num_row_groups(),
+            2
+        );
         assert_eq!(metadata["command"], "create-catalogue");
         assert_eq!(metadata["sampling"]["seed"], 1);
         assert_eq!(metadata["sampling"]["per_pixel"], 2);

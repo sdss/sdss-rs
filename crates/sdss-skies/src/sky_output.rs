@@ -30,16 +30,20 @@ use crate::config::Config;
 use crate::output::METADATA_KEY;
 use crate::sky_catalogue::ChunkSkies;
 
-/// Writes the sky catalogue file, a row group per call to [`SkyWriter::write`].
+/// Writes the sky catalogue file, in row groups with the skies of `row_group_size` chunks.
 pub struct SkyWriter {
     writer: SerializedFileWriter<File>,
     /// Whether each catalogue has a `mag_neighbour` column.
     has_mag: Vec<bool>,
+    row_group_size: usize,
+    /// Chunks not written yet, fewer than `row_group_size`.
+    pending: Vec<ChunkSkies>,
 }
 
 impl SkyWriter {
     /// Creates the file for the catalogues of `config`, with `metadata` (JSON) in the
-    /// [`METADATA_KEY`] of the metadata.
+    /// [`METADATA_KEY`] of the metadata, and the skies of `config.row_group_size` chunks
+    /// per row group.
     pub fn create(path: &Path, config: &Config, metadata: String) -> anyhow::Result<Self> {
         let file =
             File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
@@ -107,11 +111,27 @@ impl SkyWriter {
             )]))
             .build();
         let writer = SerializedFileWriter::new(file, Arc::new(schema), Arc::new(properties))?;
-        Ok(Self { writer, has_mag })
+        Ok(Self {
+            writer,
+            has_mag,
+            row_group_size: config.row_group_size.max(1),
+            pending: Vec::new(),
+        })
+    }
+
+    /// Adds the skies of some chunks, and writes the row groups that are complete.
+    pub fn write(&mut self, chunks: Vec<ChunkSkies>) -> anyhow::Result<()> {
+        self.pending.extend(chunks);
+        while self.pending.len() >= self.row_group_size {
+            let rest = self.pending.split_off(self.row_group_size);
+            let group = std::mem::replace(&mut self.pending, rest);
+            self.write_group(&group)?;
+        }
+        Ok(())
     }
 
     /// Writes the skies of some chunks as a row group.
-    pub fn write(&mut self, chunks: &[ChunkSkies]) -> anyhow::Result<()> {
+    fn write_group(&mut self, chunks: &[ChunkSkies]) -> anyhow::Result<()> {
         let rows: Vec<(u64, &crate::sky_catalogue::Sky)> = chunks
             .iter()
             .flat_map(|chunk| chunk.skies.iter().map(move |sky| (chunk.chunk, sky)))
@@ -156,7 +176,10 @@ impl SkyWriter {
         Ok(())
     }
 
-    pub fn close(self) -> anyhow::Result<()> {
+    /// Writes the remaining chunks and closes the file.
+    pub fn close(mut self) -> anyhow::Result<()> {
+        let pending = std::mem::take(&mut self.pending);
+        self.write_group(&pending)?;
         self.writer.close()?;
         Ok(())
     }

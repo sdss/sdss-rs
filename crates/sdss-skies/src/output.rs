@@ -53,20 +53,25 @@ impl ChunkMask {
     }
 }
 
-/// Writes the mask file, a row group per call to [`MaskWriter::write`].
+/// Writes the mask file, in row groups of `row_group_size` chunks.
 pub struct MaskWriter {
     writer: SerializedFileWriter<File>,
     order: u8,
     chunk_order: u8,
+    row_group_size: usize,
+    /// Chunks not written yet, fewer than `row_group_size`.
+    pending: Vec<ChunkMask>,
 }
 
 impl MaskWriter {
     /// Creates the file for a mask at `order` in chunks at `chunk_order`, with `metadata`
-    /// (JSON) in the [`METADATA_KEY`] of the metadata.
+    /// (JSON) in the [`METADATA_KEY`] of the metadata, and `row_group_size` chunks per row
+    /// group.
     pub fn create(
         path: &Path,
         order: u8,
         chunk_order: u8,
+        row_group_size: usize,
         metadata: String,
     ) -> anyhow::Result<Self> {
         let file =
@@ -108,11 +113,24 @@ impl MaskWriter {
             writer,
             order,
             chunk_order,
+            row_group_size: row_group_size.max(1),
+            pending: Vec::new(),
         })
     }
 
+    /// Adds the masks of some chunks, and writes the row groups that are complete.
+    pub fn write(&mut self, masks: Vec<ChunkMask>) -> anyhow::Result<()> {
+        self.pending.extend(masks);
+        while self.pending.len() >= self.row_group_size {
+            let rest = self.pending.split_off(self.row_group_size);
+            let group = std::mem::replace(&mut self.pending, rest);
+            self.write_group(&group)?;
+        }
+        Ok(())
+    }
+
     /// Writes the masks of some chunks as a row group.
-    pub fn write(&mut self, masks: &[ChunkMask]) -> anyhow::Result<()> {
+    fn write_group(&mut self, masks: &[ChunkMask]) -> anyhow::Result<()> {
         if masks.is_empty() {
             return Ok(());
         }
@@ -151,7 +169,10 @@ impl MaskWriter {
         Ok(())
     }
 
-    pub fn close(self) -> anyhow::Result<()> {
+    /// Writes the remaining chunks and closes the file.
+    pub fn close(mut self) -> anyhow::Result<()> {
+        let pending = std::mem::take(&mut self.pending);
+        self.write_group(&pending)?;
         self.writer.close()?;
         Ok(())
     }
@@ -221,26 +242,36 @@ pub mod tests {
             empty.clear(bit);
         }
 
-        let mut writer = MaskWriter::create(&path, 5, 2, r#"{"order": 5}"#.to_owned()).unwrap();
+        // Row groups of 2 chunks, written in calls of 1 and 2 chunks.
+        let mut writer = MaskWriter::create(&path, 5, 2, 2, r#"{"order": 5}"#.to_owned()).unwrap();
         writer
-            .write(&[
-                ChunkMask {
-                    chunk: 0,
-                    mask: full,
-                },
+            .write(vec![ChunkMask {
+                chunk: 0,
+                mask: full,
+            }])
+            .unwrap();
+        writer
+            .write(vec![
                 ChunkMask {
                     chunk: 1,
                     mask: partial.clone(),
                 },
+                ChunkMask {
+                    chunk: 2,
+                    mask: empty,
+                },
             ])
             .unwrap();
-        writer
-            .write(&[ChunkMask {
-                chunk: 2,
-                mask: empty,
-            }])
-            .unwrap();
         writer.close().unwrap();
+
+        let reader = SerializedFileReader::new(File::open(&path).unwrap()).unwrap();
+        let groups: Vec<i64> = reader
+            .metadata()
+            .row_groups()
+            .iter()
+            .map(|group| group.num_rows())
+            .collect();
+        assert_eq!(groups, [2, 1]);
 
         let (metadata, orders, rows) = read_mask(&path);
         assert_eq!(metadata["order"], 5);

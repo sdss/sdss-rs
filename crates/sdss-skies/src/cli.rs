@@ -127,6 +127,10 @@ pub struct RunArgs {
     #[arg(short = 'j', long)]
     pub workers: Option<usize>,
 
+    /// Number of chunks per row group of the output file. Overrides `row_group_size`.
+    #[arg(long, value_name = "CHUNKS")]
+    pub row_group_size: Option<usize>,
+
     /// Replace the output file if it exists.
     #[arg(long)]
     pub overwrite: bool,

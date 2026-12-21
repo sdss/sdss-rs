@@ -45,6 +45,7 @@ The mask is computed in chunks, the HEALPix cells at `chunk_order` (by default 6
 | `--epoch` (Julian year) | `epoch` in the configuration, or the current date |
 | `--chunks` (NESTED indices at the chunk order, separated by commas; compute only these) | all |
 | `-j`, `--workers` (chunks computed in parallel) | number of CPUs |
+| `--row-group-size` (chunks per row group of the output file) | `row_group_size` in the configuration, or 8 (64 for `create-catalogue`) |
 | `--overwrite` (replace the output file) | off |
 | `--hats-cache-rows` (rows of HATS partitions kept in memory) | `50000000` |
 | `--connect-timeout` (s) | `10` |

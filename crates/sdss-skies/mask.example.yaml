@@ -30,6 +30,12 @@ margin: 600
 # Output Parquet file (not a default). Can also be given with --output.
 output: skies_apo_o17.parquet
 
+# Number of chunks per row group of the output file. Each chunk is a row with a bitmap of
+# 4^(order - chunk_order) bits (512 KiB for 17 and 6), compressed on its own, so smaller row
+# groups barely change the size of the file but let readers read fewer chunks at a time.
+# Can also be given with --row-group-size.
+row_group_size: 8
+
 # Where the catalogues are read from, unless a catalogue says otherwise.
 source:
   type: database

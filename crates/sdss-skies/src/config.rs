@@ -10,6 +10,7 @@
 //! epoch: 2027.0              # Julian year; the current date if not set
 //! margin: 600                # arcsec; largest exclusion radius around a source
 //! output: skies_apo.parquet  # can also be given with --output
+//! row_group_size: 8          # chunks per row group of the output (64 for create-catalogue)
 //!
 //! source:                    # where the catalogues are, unless they say otherwise
 //!   type: database
@@ -71,6 +72,12 @@ pub const DEFAULT_CATALOGUE_CHUNK_ORDER: u8 = 5;
 pub const DEFAULT_SAMPLING_ORDER: u8 = 8;
 /// Default number of skies selected per chunk and catalogue.
 pub const DEFAULT_N_SKIES: u64 = 2048;
+/// Default number of chunks per row group of the mask file. Each chunk is a row with a
+/// bitmap of `4^(order - chunk_order)` bits (2 MiB at orders 18 and 6).
+pub const DEFAULT_MASK_ROW_GROUP_SIZE: usize = 8;
+/// Default number of chunks per row group of the sky catalogue file. Each chunk has up to
+/// `n_skies` rows per catalogue.
+pub const DEFAULT_CATALOGUE_ROW_GROUP_SIZE: usize = 64;
 /// Default margin around each chunk, in arcsec.
 pub const DEFAULT_MARGIN: f64 = 600.0;
 /// Default database schema of the catalogues.
@@ -92,6 +99,13 @@ pub enum Kind {
 }
 
 impl Kind {
+    fn default_row_group_size(self) -> usize {
+        match self {
+            Self::Mask => DEFAULT_MASK_ROW_GROUP_SIZE,
+            Self::Catalogue => DEFAULT_CATALOGUE_ROW_GROUP_SIZE,
+        }
+    }
+
     fn default_orders(self) -> (u8, u8) {
         match self {
             Self::Mask => (DEFAULT_ORDER, DEFAULT_CHUNK_ORDER),
@@ -133,6 +147,8 @@ pub struct Config {
     /// mask. Must be at least the largest exclusion radius of any source.
     pub margin: f64,
     pub output: Option<PathBuf>,
+    /// Number of chunks per row group of the output file.
+    pub row_group_size: usize,
     pub source: Option<SourceConfig>,
     pub catalogues: Vec<Catalogue>,
     /// How skies are sampled by `create-catalogue`; `None` for the mask.
@@ -306,6 +322,7 @@ struct RawConfig {
     epoch: Option<f64>,
     margin: Option<f64>,
     output: Option<PathBuf>,
+    row_group_size: Option<usize>,
     source: Option<SourceConfig>,
     catalogues: Option<BTreeMap<String, Option<RawParams>>>,
     sampling: Option<Sampling>,
@@ -512,6 +529,13 @@ impl Config {
             errors.push(format!("margin must be >= 0, not {margin}"));
         }
 
+        let row_group_size = raw
+            .row_group_size
+            .unwrap_or_else(|| kind.default_row_group_size());
+        if row_group_size == 0 {
+            errors.push("row_group_size must be at least 1".to_owned());
+        }
+
         if let Some(SourceConfig::Database { uri, .. }) = &raw.source
             && uri.trim().is_empty()
         {
@@ -572,6 +596,7 @@ impl Config {
             epoch: raw.epoch,
             margin,
             output: raw.output,
+            row_group_size,
             source: raw.source,
             catalogues,
             sampling,
@@ -830,6 +855,10 @@ pub fn generate(names: &[String], kind: Kind) -> anyhow::Result<String> {
     config.insert("fibre_radius".into(), "APO".into());
     config.insert("pixel_rule".into(), "overlap".into());
     config.insert("margin".into(), DEFAULT_MARGIN.into());
+    config.insert(
+        "row_group_size".into(),
+        kind.default_row_group_size().into(),
+    );
     if kind == Kind::Catalogue {
         let mut sampling = Mapping::new();
         sampling.insert("order".into(), DEFAULT_SAMPLING_ORDER.into());
@@ -869,6 +898,7 @@ mod tests {
         assert_eq!(config.fibre_radius, APO_FIBRE_RADIUS);
         assert_eq!(config.pixel_rule, PixelRule::Overlap);
         assert_eq!(config.margin, DEFAULT_MARGIN);
+        assert_eq!(config.row_group_size, DEFAULT_MASK_ROW_GROUP_SIZE);
         assert_eq!(config.epoch, None);
         assert_eq!(config.catalogues.len(), DEFAULT_CATALOGUES.len());
 
@@ -992,6 +1022,7 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("invalid fibre radius"), "{err}");
+
         assert!(
             err.contains("catalogues.mine: dec_column is required"),
             "{err}"
@@ -1000,6 +1031,16 @@ mod tests {
             err.contains("catalogues.tycho2: unknown flux_unit"),
             "{err}"
         );
+
+        let err = Config::parse(&format!("{DATABASE}row_group_size: 0\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("row_group_size must be at least 1"),
+            "{err}"
+        );
+        let config = Config::parse(&format!("{DATABASE}row_group_size: 3\n")).unwrap();
+        assert_eq!(config.row_group_size, 3);
     }
 
     #[test]
@@ -1122,6 +1163,10 @@ mod tests {
                 DEFAULT_CATALOGUE_ORDER,
                 DEFAULT_CATALOGUE_CHUNK_ORDER
             )
+        );
+        assert_eq!(
+            config.row_group_size,
+            DEFAULT_CATALOGUE_ROW_GROUP_SIZE
         );
         let sampling = config.sampling.unwrap();
         assert_eq!(sampling, Sampling::default());
