@@ -1,6 +1,6 @@
 # Changelog
 
-## Next release
+## 0.1.1 - 2026-12-20
 
 ### 🚀 New
 
