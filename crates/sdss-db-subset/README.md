@@ -61,7 +61,15 @@ tables:
 
 Table names must include the schema. Each table has one of three modes:
 
-- `all`: all the rows of the table, except those that already exist on the destination. Use it for tables that are needed whole, like small lookup tables. The rows are copied in a single chunk, in one transaction, whatever `--chunk-size` is.
+- `all`: all the rows of the table, except those that already exist on the destination. Use it for tables that are needed whole, like small lookup tables. The rows are copied in a single chunk, in one transaction, whatever `--chunk-size` is. `where` optionally limits the copy to the rows that match an SQL condition, which is inserted as is in the query on the source and can use the columns of the table without qualifying them. For example, to copy only the rows added to a large table since the last copy, given the highest primary key on the destination:
+
+  ```yaml
+  - table: catalogdb.sdss_id_flat
+    mode: all
+    where: pk > 123456789
+  ```
+
+  The rows that don't match are neither read nor sent, but only if the condition can use an index of the table on the source. A table that joins with an `all` table with `where` uses only the rows that match.
 
 - `catalogid`: rows whose `catalogid` is in the `target` table (`targetdb.target` by default, or the `target` key of the table, e.g. `target: sandbox.new_targets`). Both tables must have a `catalogid` column. The target table is only read on the source.
 - `join`: rows whose `left` column matches the `right` column of a row in the subset of the `join` table. The `join` table must be defined earlier in the file, and its own subset is used. For example, `gaia_dr3_source` above is subset by the rows of `catalog_to_gaia_dr3_source` whose `catalogid` is in `targetdb.target`. Joins can be chained, and a table can join with an `all` table (then it is copied in a single chunk too). If only one of `left` and `right` is given, the other has the same name. If neither is given, the join table must be the `catalog_to_<table>` table of the table, and the primary key of the table is used for both.
@@ -157,7 +165,7 @@ Recommended settings for these runs:
 
 - Keep the default `--chunk-size`: a delta smaller than the chunk size is copied in a single chunk.
 - Don't use the progress file of the initial copy. `--progress` is not needed for a small delta; if used, use a new file for each delta.
-- Use `--skip` for the tables in `all` mode that haven't changed (e.g. `catalogdb.version`), since they are read whole in every run. Tables like `sdss_id_flat` and `sdss_id_to_catalog` may have new rows for the new targets.
+- Use `--skip` for the tables in `all` mode that haven't changed (e.g. `catalogdb.version`), since they are read whole in every run. Tables like `sdss_id_flat` and `sdss_id_to_catalog` may have new rows for the new targets; use `where` to copy only those (for example, those with a primary key higher than the highest one on the destination).
 - Don't use `--vacuum`: `VACUUM (FREEZE, ANALYZE)` of the large tables takes much longer than copying a small delta, and autovacuum is restored at the end of the run.
 
 The update only inserts the rows that are missing on the destination: rows of targets already copied that changed on the source are not updated, and rows of targets removed from the target table are not deleted.

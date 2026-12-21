@@ -3,6 +3,8 @@
 # Each table (schema.table) has one of three modes:
 #
 #   all        All the rows. Use it for small tables that are needed whole.
+#              Optionally, `where` gives an SQL condition to copy only the rows that
+#              match (e.g. `where: pk > 123456789` for the rows added since the last copy).
 #
 #   catalogid  Rows whose catalogid is in `target` (default: targetdb.target). The table
 #              and the target table must have a catalogid column.

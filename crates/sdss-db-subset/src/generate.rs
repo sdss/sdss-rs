@@ -484,8 +484,11 @@ mod tests {
                 right: Some("target_id".into())
             }
         );
-        assert_eq!(get("version").mode, Mode::All);
-        assert_eq!(get("sdss_id_flat").mode, Mode::All);
+        assert_eq!(get("version").mode, Mode::All { filter: None });
+        assert_eq!(
+            get("sdss_id_flat").mode,
+            Mode::All { filter: None }
+        );
         assert_eq!(get("sdss_id_flat").key, None);
         assert!(yaml.contains(
             "  # sdss_id_to_catalog: has no primary key; give its key.\n  # - table: catalogdb.sdss_id_to_catalog\n  #   mode: all\n"

@@ -20,6 +20,9 @@
 //!     key: [source_id]                   # optional; columns used to skip existing rows
 //!   - table: catalogdb.version
 //!     mode: all                          # all the rows, not a subset
+//!   - table: catalogdb.sdss_id_flat
+//!     mode: all
+//!     where: sdss_id > 1000              # optional; only the rows that match
 //! ```
 
 use std::collections::BTreeSet;
@@ -52,8 +55,8 @@ pub struct TableConfig {
 /// How the rows of a table are selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
-    /// All the rows.
-    All,
+    /// All the rows, or with `filter` those for which this SQL condition is true.
+    All { filter: Option<String> },
     /// Rows whose `catalogid` is in `target`.
     Catalogid { target: TableName },
     /// Rows whose `left` column matches the `right` column of a row in the subset of
@@ -83,6 +86,7 @@ struct RawTable {
     left: Option<String>,
     right: Option<String>,
     key: Option<Vec<String>>,
+    r#where: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -159,10 +163,15 @@ impl TableConfig {
                         return Err(not_allowed(field, "all"));
                     }
                 }
-                Mode::All
+                let filter = match raw.r#where {
+                    Some(filter) => Some(non_empty(Some(filter)).ok_or("where is empty")?),
+                    None => None,
+                };
+                Mode::All { filter }
             }
             RawMode::Catalogid => {
                 for (field, value) in [
+                    ("where", &raw.r#where),
                     ("join", &raw.join),
                     ("left", &raw.left),
                     ("right", &raw.right),
@@ -177,8 +186,10 @@ impl TableConfig {
                 }
             }
             RawMode::Join => {
-                if raw.target.is_some() {
-                    return Err(not_allowed("target", "join"));
+                for (field, value) in [("target", &raw.target), ("where", &raw.r#where)] {
+                    if value.is_some() {
+                        return Err(not_allowed(field, "join"));
+                    }
                 }
                 let join = raw
                     .join
@@ -235,7 +246,7 @@ mod tests {
     fn example_parses() {
         let config = Config::parse(include_str!("../config.example.yaml")).unwrap();
         assert_eq!(config.tables[0].table, name("catalogdb.version"));
-        assert_eq!(config.tables[0].mode, Mode::All);
+        assert_eq!(config.tables[0].mode, Mode::All { filter: None });
     }
 
     #[test]
@@ -258,6 +269,9 @@ mod tests {
                  key: [id, other]
                - table: a.v
                  mode: all
+               - table: a.u
+                 mode: all
+                 where: ' id > 10 '
                - table: a.w
                  mode: join
                  join: a.v
@@ -285,7 +299,10 @@ mod tests {
                     left: Some("id".into()),
                     right: None
                 },
-                Mode::All,
+                Mode::All { filter: None },
+                Mode::All {
+                    filter: Some("id > 10".into())
+                },
                 Mode::Join {
                     join: name("a.v"),
                     left: Some("id".into()),
@@ -320,6 +337,15 @@ mod tests {
             err("tables:\n - {table: a.b, mode: all, target: a.c}")
                 .contains("target is not allowed in all mode")
         );
+        assert!(
+            err("tables:\n - {table: a.b, mode: catalogid, where: x > 1}")
+                .contains("where is not allowed in catalogid mode")
+        );
+        assert!(
+            err("tables:\n - {table: a.b, mode: join, join: a.c, where: x > 1}")
+                .contains("where is not allowed in join mode")
+        );
+        assert!(err("tables:\n - {table: a.b, mode: all, where: ' '}").contains("where is empty"));
         assert!(err("tables:\n - {table: a.b, mode: join}").contains("needs the table"));
         assert!(err("tables:\n - {table: a.b, mode: join, join: a.b}").contains("itself"));
         assert!(err("tables:\n - {table: a.b, mode: catalogid, key: []}").contains("key is empty"));

@@ -19,8 +19,8 @@ const STAGING: &str = "sdss_db_subset_staging";
 /// How the rows to copy are selected on the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subset {
-    /// All the rows.
-    All,
+    /// All the rows, or with `filter` those for which this SQL condition is true.
+    All { filter: Option<String> },
     /// Rows whose `catalogid` is in `target`.
     Catalogid { target: TableName },
     /// Rows whose `left` column matches the `right` column of a row of `join` in the
@@ -38,7 +38,7 @@ impl Subset {
     /// rows (of the table, or of the tables it joins with) are copied.
     pub fn target(&self) -> Option<&TableName> {
         match self {
-            Self::All => None,
+            Self::All { .. } => None,
             Self::Catalogid { target } => Some(target),
             Self::Join { parent, .. } => parent.target(),
         }
@@ -59,6 +59,11 @@ impl Subset {
     /// The range is applied both to the target table and to the `catalogid` column that
     /// is matched with it, so that indexes on the latter can be used. Without a target
     /// table the range is always [`CatalogidRange::ALL`].
+    ///
+    /// The filter of an `all` subset is written by the user with unqualified column
+    /// names. It is the `WHERE` condition of the table itself, which has no joins; a join
+    /// table with a filter is joined as a subquery that applies it, so that its columns
+    /// can't be confused with those of the other tables.
     fn joins_and_condition(
         &self,
         alias: &str,
@@ -66,7 +71,10 @@ impl Subset {
         depth: usize,
     ) -> (String, Option<String>) {
         match self {
-            Self::All => (String::new(), None),
+            Self::All { filter } => (
+                String::new(),
+                filter.as_ref().map(|f| format!("({f})")),
+            ),
             Self::Catalogid { target } => {
                 let mut catalogids = format!("SELECT t.catalogid FROM {} AS t", target.quoted());
                 if let Some(condition) = range.condition("t.catalogid") {
@@ -85,10 +93,24 @@ impl Subset {
                 parent,
             } => {
                 let j = format!("j{depth}");
-                let (joins, condition) = parent.joins_and_condition(&j, range, depth + 1);
+                let (joins, condition, join) = match parent.as_ref() {
+                    Self::All {
+                        filter: Some(filter),
+                    } => (
+                        String::new(),
+                        None,
+                        format!(
+                            "(SELECT * FROM {} WHERE ({filter}))",
+                            join.quoted()
+                        ),
+                    ),
+                    parent => {
+                        let (joins, condition) = parent.joins_and_condition(&j, range, depth + 1);
+                        (joins, condition, join.quoted())
+                    }
+                };
                 let joins = format!(
-                    " JOIN {} AS {j} ON {alias}.{} = {j}.{}{joins}",
-                    join.quoted(),
+                    " JOIN {join} AS {j} ON {alias}.{} = {j}.{}{joins}",
                     quote_ident(left),
                     quote_ident(right)
                 );
@@ -360,7 +382,9 @@ impl Checker<'_> {
 
         // The subset.
         let subset = match &config.mode {
-            Mode::All => Subset::All,
+            Mode::All { filter } => Subset::All {
+                filter: filter.clone(),
+            },
             Mode::Catalogid { target } => {
                 if !has_column(&columns, "catalogid") {
                     errors.push("has no catalogid column, needed in catalogid mode".into());
@@ -728,7 +752,7 @@ mod tests {
 
     #[test]
     fn select_all() {
-        let all = plan(Subset::All);
+        let all = plan(Subset::All { filter: None });
         assert_eq!(all.subset.target(), None);
         assert_eq!(
             all.select_sql(&CatalogidRange::ALL),
@@ -740,7 +764,7 @@ mod tests {
             join: TableName::new("catalogdb", "version"),
             left: "version_id".into(),
             right: "id".into(),
-            parent: Box::new(Subset::All),
+            parent: Box::new(Subset::All { filter: None }),
         });
         joined.table = TableName::new("catalogdb", "xp");
         assert_eq!(joined.subset.target(), None);
@@ -748,6 +772,37 @@ mod tests {
             joined.select_sql(&CatalogidRange::ALL),
             "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"xp\" AS s \
              JOIN \"catalogdb\".\"version\" AS j1 ON s.\"version_id\" = j1.\"id\""
+        );
+    }
+
+    #[test]
+    fn select_all_with_filter() {
+        let filter = || Subset::All {
+            filter: Some("source_id > 10 OR ra IS NULL".into()),
+        };
+        let all = plan(filter());
+        assert_eq!(all.subset.target(), None);
+        assert_eq!(
+            all.select_sql(&CatalogidRange::ALL),
+            "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"gaia_dr3_source\" AS s \
+             WHERE (source_id > 10 OR ra IS NULL)"
+        );
+
+        // A table joined with a filtered table gets its subset, through a subquery so
+        // that the unqualified columns of the filter refer to the join table.
+        let mut joined = plan(Subset::Join {
+            join: TableName::new("catalogdb", "version"),
+            left: "version_id".into(),
+            right: "id".into(),
+            parent: Box::new(filter()),
+        });
+        joined.table = TableName::new("catalogdb", "xp");
+        assert_eq!(joined.subset.target(), None);
+        assert_eq!(
+            joined.select_sql(&CatalogidRange::ALL),
+            "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"xp\" AS s \
+             JOIN (SELECT * FROM \"catalogdb\".\"version\" WHERE (source_id > 10 OR ra IS NULL)) \
+             AS j1 ON s.\"version_id\" = j1.\"id\""
         );
     }
 

@@ -436,7 +436,13 @@ fn source_settings_sql(workers: u32) -> String {
 fn print_plan(plan: &Plan, ranges: &[CatalogidRange]) {
     let first = ranges.first().copied().unwrap_or(CatalogidRange::ALL);
     let subset = match (&plan.subset, plan.subset.target()) {
-        (Subset::All, _) => "all rows".to_owned(),
+        (Subset::All { filter: None }, _) => "all rows".to_owned(),
+        (
+            Subset::All {
+                filter: Some(filter),
+            },
+            _,
+        ) => format!("rows where {filter}"),
         (_, Some(target)) => format!("subset of {target}"),
         (Subset::Join { join, .. }, None) => format!("rows that join with {join}"),
         (Subset::Catalogid { .. }, None) => unreachable!("catalogid subsets have a target"),
