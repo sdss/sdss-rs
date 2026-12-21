@@ -1518,6 +1518,7 @@ dependencies = [
  "parquet",
  "rayon",
  "sdss-db",
+ "sdss-knn",
  "serde",
  "serde_json",
  "serde_norway",

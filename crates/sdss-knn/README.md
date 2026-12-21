@@ -7,6 +7,7 @@ Nearest-neighbour and radius matching of sky coordinates, using a k-d tree ([`kd
 | `match_sky` | Finds the `k` nearest neighbours in `coords1` of each coordinate in `coords2`. |
 | `match_sky_radius` | Finds all the neighbours in `coords1` of each coordinate in `coords2` within a radius. |
 | `match_sky_radius_flat` | Same as `match_sky_radius`, but returns a flat `Vec<SkyMatch>`. Uses less memory when most coordinates have no matches. |
+| `SkyTree` | A tree of coordinates built once, for several `nearest` (k nearest neighbours) or `within` (radius) searches, for example from different threads. |
 | `spherical_distance` | Haversine distance between two points. |
 
 Coordinates are `(ra, dec)` tuples. All angles, including radii and distances, are in **radians**. Non-finite coordinates return an error.
