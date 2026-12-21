@@ -843,7 +843,7 @@ pub fn generate(names: &[String], kind: Kind) -> anyhow::Result<String> {
     config.insert("catalogues".into(), Value::Mapping(catalogues));
 
     let (command, example) = match kind {
-        Kind::Mask => ("mask", "config.example.yaml"),
+        Kind::Mask => ("mask", "mask.example.yaml"),
         Kind::Catalogue => ("create-catalogue", "catalogue.example.yaml"),
     };
     let body = serde_norway::to_string(&Value::Mapping(config))?;
@@ -1034,7 +1034,7 @@ mod tests {
 
     #[test]
     fn example() {
-        let config = Config::parse(include_str!("../config.example.yaml")).unwrap();
+        let config = Config::parse(include_str!("../mask.example.yaml")).unwrap();
         assert_eq!(config.catalogues.len(), DEFAULT_CATALOGUES.len());
         assert_eq!(
             config.output,

@@ -54,7 +54,7 @@ The output is written to `<output>.partial` and renamed when the run finishes.
 
 ### Configuration
 
-The configuration is a YAML file with the parameters of the mask (or of the sky catalogue), the catalogues, and where they are read from. [`config.example.yaml`](config.example.yaml) has all the options. A minimal one, with the built-in catalogues and parameters of `target_selection`, is:
+The configuration is a YAML file with the parameters of the mask (or of the sky catalogue), the catalogues, and where they are read from. [`mask.example.yaml`](mask.example.yaml) has all the options. A minimal one, with the built-in catalogues and parameters of `target_selection`, is:
 
 ```yaml
 output: skies_apo_o17.parquet

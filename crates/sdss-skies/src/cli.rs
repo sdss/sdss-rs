@@ -33,7 +33,7 @@ pub enum Command {
 /// source or the minimum separation of a bright source, as `is_valid_sky`. The
 /// catalogues, their parameters and where they
 /// are read from (a database, HATS collections, or Parquet files) are defined in a YAML
-/// configuration file (see `config.example.yaml`).
+/// configuration file (see `mask.example.yaml`).
 ///
 /// The mask is computed in chunks, the HEALPix cells at `chunk_order`, and written to a
 /// Parquet file with a row per chunk and a bitmap of its pixels.
