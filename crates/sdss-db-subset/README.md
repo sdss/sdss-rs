@@ -21,7 +21,7 @@ sdss-db-subset --generate-config config.yaml -s ...  # write a configuration fro
 
 | Option | Environment variable | Default |
 | --- | --- | --- |
-| `CONFIG` (positional: the configuration file) | | required |
+| `CONFIG` (positional: the configuration file; `-` for standard input) | | required |
 | `-s`, `--source` (URI of the database rows are read from) | `SDSS_DB_SUBSET_SOURCE` | required |
 | `-d`, `--destination` (URI of the database rows are inserted into) | `SDSS_DB_SUBSET_DESTINATION` | required |
 | `--generate-config FILE` (write a configuration and exit; `-` for standard output) | | |
@@ -42,7 +42,15 @@ URIs use the libpq format. Passwords not in the URI are read from `~/.pgpass` (o
 
 ## Configuration
 
-The configuration is a YAML file with the list of tables to copy, in order. [`config.example.yaml`](config.example.yaml) has the large `catalogdb` tables used by targetdb.
+The configuration is a YAML file with the list of tables to copy, in order. [`config.example.yaml`](config.example.yaml) has the large `catalogdb` tables used by targetdb. With `-` as `CONFIG`, it is read from standard input, for example to pass a short configuration from the command line:
+
+```console
+sdss-db-subset - -s ... -d ... <<'EOF'
+tables:
+  - table: catalogdb.version
+    mode: all
+EOF
+```
 
 ```yaml
 tables:

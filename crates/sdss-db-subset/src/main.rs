@@ -92,7 +92,7 @@ fn main() -> anyhow::Result<()> {
     log::info!(
         "Checking the {} table(s) in {}.",
         config.tables.len(),
-        config_path.display()
+        crate::config::display_name(config_path)
     );
     let plans = plan::check(
         &mut clients.source,

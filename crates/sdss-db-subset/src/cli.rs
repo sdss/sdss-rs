@@ -32,7 +32,7 @@ use sdss_db::TableName;
 #[derive(Debug, Parser)]
 #[command(version, about, long_about)]
 pub struct Cli {
-    /// YAML file with the tables to copy.
+    /// YAML file with the tables to copy (`-` for standard input).
     #[arg(
         value_name = "CONFIG",
         required_unless_present = "generate_config",

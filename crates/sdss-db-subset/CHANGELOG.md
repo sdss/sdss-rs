@@ -6,6 +6,7 @@
 
 - Initial version: copies from a source to a destination database the rows of large catalogue tables associated with a set of targets, skipping rows that the destination already has.
 - YAML configuration of the tables, each subset in `all`, `catalogid` (by the catalogids of `targetdb.target` or another target table) or `join` mode (by the rows that join with the subset of another table).
+- The configuration is read from standard input if `CONFIG` is `-`.
 - `where` in `all` mode to copy only the rows of the table that match an SQL condition, for example the rows added since the last copy.
 - `--generate-config` to write a configuration from the catalogue tables of the source database, including the `version`, `sdss_id_flat` and `sdss_id_to_catalog` tables in `all` mode.
 - Checks of the configuration against both databases before copying: column names and types must match, and every statement is tried with `EXPLAIN` or in a rolled-back transaction.

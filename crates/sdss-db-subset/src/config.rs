@@ -26,6 +26,7 @@
 //! ```
 
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, bail};
@@ -98,11 +99,24 @@ enum RawMode {
 }
 
 impl Config {
-    /// Reads and validates a configuration file.
+    /// Reads and validates a configuration file, or standard input if `path` is `-`.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        Self::parse(&text).with_context(|| format!("invalid configuration file {}", path.display()))
+        Self::read(path, std::io::stdin().lock())
+    }
+
+    /// Like [`Config::load`], reading `stdin` if `path` is `-`.
+    fn read(path: &Path, mut stdin: impl Read) -> anyhow::Result<Self> {
+        let name = display_name(path);
+        let text = if is_stdin(path) {
+            let mut text = String::new();
+            stdin
+                .read_to_string(&mut text)
+                .with_context(|| format!("failed to read {name}"))?;
+            text
+        } else {
+            std::fs::read_to_string(path).with_context(|| format!("failed to read {name}"))?
+        };
+        Self::parse(&text).with_context(|| format!("invalid configuration in {name}"))
     }
 
     /// Parses and validates a configuration. Checks everything that doesn't need a
@@ -214,6 +228,20 @@ impl TableConfig {
     }
 }
 
+/// Whether the configuration `path` means standard input.
+fn is_stdin(path: &Path) -> bool {
+    path == Path::new("-")
+}
+
+/// How to refer to the configuration `path` in messages.
+pub fn display_name(path: &Path) -> String {
+    if is_stdin(path) {
+        "standard input".to_owned()
+    } else {
+        path.display().to_string()
+    }
+}
+
 /// The value trimmed, or `None` if missing or empty.
 fn non_empty(value: Option<String>) -> Option<String> {
     value
@@ -247,6 +275,18 @@ mod tests {
         let config = Config::parse(include_str!("../config.example.yaml")).unwrap();
         assert_eq!(config.tables[0].table, name("catalogdb.version"));
         assert_eq!(config.tables[0].mode, Mode::All { filter: None });
+    }
+
+    #[test]
+    fn read_from_stdin() {
+        let text = "tables:\n - {table: a.b, mode: all, where: x > 1}";
+        let config = Config::read(Path::new("-"), text.as_bytes()).unwrap();
+        assert_eq!(config.tables[0].table, name("a.b"));
+
+        let err = Config::read(Path::new("-"), "tables: []".as_bytes()).unwrap_err();
+        assert!(format!("{err:#}").contains("invalid configuration in standard input"));
+        assert_eq!(display_name(Path::new("-")), "standard input");
+        assert_eq!(display_name(Path::new("a.yaml")), "a.yaml");
     }
 
     #[test]
