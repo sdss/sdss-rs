@@ -1,0 +1,73 @@
+# Configuration of `sdss-skies mask`. Only `source` (or a location for each catalogue) is
+# required; the values shown are the defaults unless noted.
+
+# HEALPix order of the mask (order 17 pixels are about 1.6 arcsec across).
+order: 17
+
+# HEALPix order of the chunks the mask is computed and stored in. Each chunk is a row of
+# the output file with a bitmap of 4^(order - chunk_order) pixels (512 KiB for 17 and 6).
+chunk_order: 6
+
+# Radius around every source in which a position is not a valid sky, in arcsec, or APO
+# (1.0) or LCO (0.654).
+fibre_radius: APO
+
+# Epoch to which the catalogue positions are propagated with their proper motions, as a
+# Julian year. The current date if not set.
+# epoch: 2027.0
+
+# Sources up to this distance (arcsec) from a chunk are used to compute it. It must be at
+# least the largest exclusion radius of any source; a warning is logged if a source with
+# a larger radius is found.
+margin: 600
+
+# Output Parquet file (not a default). Can also be given with --output.
+output: skies_apo_o17.parquet
+
+# Where the catalogues are read from, unless a catalogue says otherwise.
+source:
+  type: database
+  uri: postgresql://sdss_user@localhost:7502/sdss5db
+  schema: catalogdb # each catalogue is the table <schema>.<name>
+
+# source:
+#   type: hats
+#   root: /path/to/hats # the HATS collection of a catalogue is <root>/<name>
+
+# source:
+#   type: parquet
+#   root: /path/to/parquet # <root>/<name> (file or directory) or <root>/<name>.parquet
+
+# The catalogues whose sources exclude sky positions. If not given, all the built-in
+# catalogues are used (twomass_psc, gaia_dr2_source, gaia_dr3_source, panstarrs1,
+# legacy_survey_dr8, tycho2, twomass_xsc), with the defaults of target_selection. For a
+# built-in catalogue only the parameters to change need to be given.
+catalogues:
+  gaia_dr3_source:
+  gaia_dr2_source:
+  twomass_psc:
+  tycho2:
+  twomass_xsc:
+  panstarrs1:
+  legacy_survey_dr8:
+    mag_threshold: 14.0 # overrides a default
+
+  # A catalogue that is not built in needs at least ra_column and dec_column.
+  # my_catalogue:
+  #   ra_column: ra
+  #   dec_column: dec
+  #   pmra_column: pmra # mas/yr, including cos(dec); needs pmdec_column and ref_epoch
+  #   pmdec_column: pmdec
+  #   ref_epoch: 2016.0 # Julian year, or a column with it
+  #   mag_column: gmag # bright sources are those with mag <= mag_threshold
+  #   is_flux: false # mag_column is a flux in flux_unit (nMgy, Jy, mJy or uJy)
+  #   flux_unit: nMgy
+  #   radius_column: null # exclusion radius of each source in arcsec
+  #   mag_threshold: 14.0
+  #   min_separation: 5.0 # arcsec
+  #   scale_a: 0.2
+  #   scale_b: 1.5
+  #   # At most one of these, to read the catalogue from somewhere else than `source`:
+  #   table: myschema.my_catalogue # database table (needs a database source)
+  #   hats_path: /path/to/collection # HATS collection
+  #   parquet_path: /path/to/files # Parquet file or directory of Parquet files

@@ -1,0 +1,30 @@
+[package]
+name = "sdss-skies"
+version = "0.1.0-alpha.0"
+description = "Tools to find and characterise valid sky positions for SDSS-VI."
+readme = "README.md"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sdss-skies"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+cdshealpix = { workspace = true }
+clap = { workspace = true }
+log = { workspace = true }
+parquet = { workspace = true, features = ["zstd"] }
+rayon = { workspace = true }
+sdss-db = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_norway = { workspace = true }
+simplelog = { workspace = true }
+
+[lints]
+workspace = true

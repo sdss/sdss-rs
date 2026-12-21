@@ -13,6 +13,7 @@ A collection of Rust tools for [SDSS-VI](https://www.sdss.org), developed togeth
 - [`sdss-copy-design`](sdss_copy_design/index.html): copies SDSS-V designs from `sdss5db.targetdb` to `sdss6db.targetdb`, matching their targets to the SDSS-VI catalogue with `sdss_id_flat` and replacing skies and standards by position. See the [usage instructions](https://github.com/sdss/sdss-rs/tree/main/crates/sdss-copy-design).
 - [`sdss-db-replication-dashboard`](sdss_db_replication_dashboard/index.html): generates a static HTML page with the status of the logical replication between the SDSS-VI databases. See the [usage instructions](https://github.com/sdss/sdss-rs/tree/main/crates/sdss-db-replication-dashboard).
 - [`sdss-db-subset`](sdss_db_subset/index.html): copies the rows of large catalogue tables that are associated with a set of targets from a source to a destination database, as defined in a YAML configuration file. See the [usage instructions](https://github.com/sdss/sdss-rs/tree/main/crates/sdss-db-subset).
+- [`sdss-skies`](sdss_skies/index.html): finds and characterises valid sky positions. Its `mask` command computes an all-sky HEALPix mask of the pixels that are valid skies, from catalogues in a database, HATS collections or Parquet files, as defined in a YAML configuration file. See the [usage instructions](https://github.com/sdss/sdss-rs/tree/main/crates/sdss-skies).
 
 ## Getting started
 
