@@ -16,6 +16,10 @@ use crate::relations::{Relation, relations};
 /// Name of the temporary table on the destination that receives the subset.
 const STAGING: &str = "sdss_db_subset_staging";
 
+/// Rows of the temporary table above which nested loops are disabled for the insert
+/// (see [`Plan::insert_settings_sql`]).
+pub const NESTLOOP_THRESHOLD: u64 = 100_000;
+
 /// How the rows to copy are selected on the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subset {
@@ -209,6 +213,18 @@ impl Plan {
     /// see, so the insert uses a good plan (usually a hash anti-join).
     pub fn analyze_staging_sql(&self) -> String {
         format!("ANALYZE {STAGING}")
+    }
+
+    /// Settings for the insert of `rows` rows from the temporary table, run in its
+    /// transaction, or `None` if the defaults are used.
+    ///
+    /// Above [`NESTLOOP_THRESHOLD`] rows nested loops are disabled, so that the existing
+    /// rows are found with a hash anti-join rather than one index lookup per row, which
+    /// for many rows is a random read of the final table each. For fewer rows, the index
+    /// lookups are faster than reading the final table (or its rows in the range) whole,
+    /// as a hash join must do, so the planner chooses.
+    pub fn insert_settings_sql(rows: u64) -> Option<&'static str> {
+        (rows > NESTLOOP_THRESHOLD).then_some("SET LOCAL enable_nestloop = off")
     }
 
     /// Inserts the rows of the temporary table that are not in the final table, by
@@ -803,6 +819,19 @@ mod tests {
             "SELECT s.\"source_id\", s.\"ra\" FROM \"catalogdb\".\"xp\" AS s \
              JOIN (SELECT * FROM \"catalogdb\".\"version\" WHERE (source_id > 10 OR ra IS NULL)) \
              AS j1 ON s.\"version_id\" = j1.\"id\""
+        );
+    }
+
+    #[test]
+    fn insert_settings() {
+        assert_eq!(Plan::insert_settings_sql(0), None);
+        assert_eq!(
+            Plan::insert_settings_sql(NESTLOOP_THRESHOLD),
+            None
+        );
+        assert_eq!(
+            Plan::insert_settings_sql(NESTLOOP_THRESHOLD + 1),
+            Some("SET LOCAL enable_nestloop = off")
         );
     }
 

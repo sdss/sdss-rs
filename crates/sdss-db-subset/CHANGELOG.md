@@ -10,6 +10,7 @@
 - `--generate-config` to write a configuration from the catalogue tables of the source database, including the `version`, `sdss_id_flat` and `sdss_id_to_catalog` tables in `all` mode.
 - Checks of the configuration against both databases before copying: column names and types must match, and every statement is tried with `EXPLAIN` or in a rolled-back transaction.
 - Rows are streamed with binary (or `--text`) `COPY` into a temporary table and inserted with an anti-join on the key, in chunks of catalogids (`--chunk-size`), each committed in its own transaction.
+- Nested loops are disabled for the insert of chunks of more than 100,000 rows, so that the existing rows are found with a hash anti-join instead of one index lookup per row.
 - `--create-tables` to create the tables missing on the destination, with their primary key and indexes.
 - Autovacuum is disabled on the destination tables during the copy and always restored, also on Ctrl-C. `--vacuum` runs `VACUUM (FREEZE, ANALYZE)` after the copy.
 - `--work-mem` for the insert on the destination and `--source-workers` for parallel queries on the source.

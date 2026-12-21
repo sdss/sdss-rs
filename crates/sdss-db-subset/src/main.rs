@@ -467,6 +467,13 @@ fn print_plan(plan: &Plan, ranges: &[CatalogidRange]) {
     println!("{};", plan.create_staging_sql());
     println!("{};", plan.copy_in_sql());
     println!("{};", plan.analyze_staging_sql());
+    if let Some(sql) = Plan::insert_settings_sql(plan::NESTLOOP_THRESHOLD + 1) {
+        println!(
+            "-- if the chunk has more than {} rows:",
+            sdss_db::fmt::thousands(plan::NESTLOOP_THRESHOLD as i64)
+        );
+        println!("{sql};");
+    }
     println!("{};", plan.insert_sql(&first));
     if let Some(ddl) = plan.create.as_ref().filter(|ddl| !ddl.indexes.is_empty()) {
         println!("-- on the destination, after copying all the tables:");
