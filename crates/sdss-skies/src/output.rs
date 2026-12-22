@@ -182,9 +182,10 @@ impl MaskWriter {
 pub mod tests {
     use parquet::file::reader::{FileReader, SerializedFileReader};
     use parquet::record::Field;
+    use sdss_skies::SkyMask;
 
     use super::*;
-    use crate::sources::hats::tests::temp_dir;
+    use crate::sources::hats::tests::{temp_dir, write_parquet};
 
     /// A row of the mask file: chunk, n_valid and mask bytes.
     pub type Row = (u64, u64, Vec<u8>);
@@ -284,6 +285,76 @@ pub mod tests {
                 (2, 0, vec![])
             ]
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Looks up positions in masks read with the library.
+    #[test]
+    fn sky_mask() {
+        let dir = temp_dir("sky_mask");
+        let path = dir.join("mask.parquet");
+        let mut partial = Bitmap::full(64);
+        partial.clear(3);
+        let mut empty = Bitmap::full(64);
+        (0..64).for_each(|bit| empty.clear(bit));
+        let mut writer = MaskWriter::create(&path, 5, 2, 2, "{}".to_owned()).unwrap();
+        let masks = [(0, Bitmap::full(64)), (1, partial), (7, empty)];
+        writer
+            .write(
+                masks
+                    .into_iter()
+                    .map(|(chunk, mask)| ChunkMask { chunk, mask })
+                    .collect(),
+            )
+            .unwrap();
+        writer.close().unwrap();
+
+        let mut mask = SkyMask::open(&path).unwrap();
+        assert_eq!((mask.order(), mask.chunk_order()), (5, 2));
+        let centre = |pixel| {
+            let (lon, lat) = cdshealpix::nested::center(5, pixel);
+            (lon.to_degrees(), lat.to_degrees())
+        };
+        // Only chunks 0, 1 and 7 are in the file.
+        for (pixel, expected) in [
+            (10, Some(true)),
+            (64 + 3, Some(false)),
+            (64 + 4, Some(true)),
+            (7 * 64 + 20, Some(false)),
+            (5 * 64, None),
+            (150 * 64, None),
+            (64 + 3, Some(false)),
+        ] {
+            let (ra, dec) = centre(pixel);
+            assert_eq!(
+                mask.is_valid(ra, dec).unwrap(),
+                expected,
+                "pixel {pixel}"
+            );
+            // The right ascension wraps around.
+            assert_eq!(mask.is_valid(ra - 360.0, dec).unwrap(), expected);
+        }
+
+        // The limits of the coordinates, and invalid ones.
+        for (ra, dec) in [(0.0, 90.0), (360.0, -90.0), (-1e-20, 0.0)] {
+            mask.is_valid(ra, dec).unwrap();
+        }
+        for (ra, dec) in [(0.0, 90.1), (0.0, f64::NAN), (f64::INFINITY, 0.0)] {
+            assert!(mask.is_valid(ra, dec).is_err());
+        }
+
+        // A file without chunks, one that is not a mask, and one that does not exist.
+        let other = dir.join("empty.parquet");
+        MaskWriter::create(&other, 5, 2, 2, "{}".to_owned())
+            .unwrap()
+            .close()
+            .unwrap();
+        let error = |path: &Path| format!("{:#}", SkyMask::open(path).err().unwrap());
+        assert!(error(&other).contains("the mask is empty"));
+        let other = dir.join("catalogue.parquet");
+        write_parquet(&other, &[(1.0, 2.0, None)]);
+        assert!(error(&other).contains("is it an sdss-skies mask?"));
+        assert!(error(&dir.join("missing.parquet")).contains("failed to open"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

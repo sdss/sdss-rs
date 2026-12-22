@@ -1,11 +1,12 @@
 # sdss-skies
 
-Tools to find and characterise valid sky positions for SDSS-VI. It has two commands:
+Tools to find and characterise valid sky positions for SDSS-VI. It has three commands:
 
 - [`mask`](#sdss-skies-mask) computes an all-sky HEALPix mask of the pixels that are valid skies.
 - [`create-catalogue`](#sdss-skies-create-catalogue) creates a catalogue of sky positions, a sample of the valid skies of each catalogue, as `create_sky_catalogue` in `target_selection`.
+- [`check`](#sdss-skies-check) checks if a sky position is a valid sky, using a mask.
 
-Both read the catalogues from a database, HATS collections, or Parquet files, as defined in a YAML [configuration](#configuration) file, and process the sky in chunks in parallel.
+The first two read the catalogues from a database, HATS collections, or Parquet files, as defined in a YAML [configuration](#configuration) file, and process the sky in chunks in parallel.
 
 ## Installation
 
@@ -90,7 +91,7 @@ The output is a Parquet file with a row per chunk:
 
 The `order` and `chunk_order` columns make each row self-describing, also if the table is copied without the Parquet metadata. The file metadata has, in the `sdss_skies` key, a JSON object with the orders, the pixel rule, the fibre radius, the epoch, the margin, the catalogues and their parameters, and whether the mask covers the whole sky (`complete`). At order 17 and with the built-in catalogues, a full-sky mask is about 5–6 GB.
 
-To check if positions are valid skies in Python:
+To check if a position is a valid sky, use [`sdss-skies check`](#sdss-skies-check) or the [Rust library](#rust-library). To check positions in Python:
 
 ```python
 import json
@@ -131,6 +132,32 @@ def is_valid_sky(path, ra, dec):
 
     return valid
 ```
+
+## `sdss-skies check`
+
+```console
+sdss-skies check skies_apo_o17.parquet 45.5 -30.2
+```
+
+Checks if a position (right ascension and declination, ICRS, in degrees) is a valid sky, using a mask computed with [`sdss-skies mask`](#sdss-skies-mask). It prints `true` to standard output if the pixel of the mask that contains the position is a valid sky, and `false` if it is not; the exit code is 0 in both cases. If the mask does not cover the position, because it was computed only for some chunks (`--chunks`), or if the mask cannot be read, it fails with a non-zero exit code. Only the chunk that contains the position is read, not the whole mask.
+
+### Rust library
+
+The crate is also a library, with which other crates can check positions:
+
+```toml
+[dependencies]
+sdss-skies = { git = "https://github.com/sdss/sdss-rs" }
+```
+
+```rust
+use sdss_skies::SkyMask;
+
+let mut mask = SkyMask::open("skies_apo_o17.parquet")?;
+let valid = mask.is_valid(45.5, -30.2)?; // Some(true), Some(false), or None if not covered
+```
+
+`SkyMask` keeps the last chunk read in memory, so to check many positions sort them by HEALPix pixel, or group them by region.
 
 ## `sdss-skies create-catalogue`
 

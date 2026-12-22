@@ -1,5 +1,11 @@
 # Changelog
 
+## Next release
+
+### 🚀 New
+
+- [#6](https://github.com/sdss/sdss-rs/pull/6): `check` command, which checks if a sky position is a valid sky using a mask file, and a library with the same functionality for other crates (`SkyMask`).
+
 ## 0.1.0 - 2026-12-21
 
 ### 🚀 New

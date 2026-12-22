@@ -9,6 +9,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+name = "sdss_skies"
+
 [[bin]]
 name = "sdss-skies"
 path = "src/main.rs"

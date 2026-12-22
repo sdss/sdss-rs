@@ -23,6 +23,7 @@ pub struct Cli {
 pub enum Command {
     Mask(MaskArgs),
     CreateCatalogue(CatalogueArgs),
+    Check(CheckArgs),
 }
 
 /// Computes an all-sky mask of the HEALPix pixels that are valid skies.
@@ -77,6 +78,27 @@ pub struct CatalogueArgs {
     /// Seed of the random sampling. Overrides `sampling.seed`.
     #[arg(long)]
     pub seed: Option<u64>,
+}
+
+/// Checks if a sky position is a valid sky, using a mask computed with `mask`.
+///
+/// Prints `true` to standard output if the pixel of the mask that contains the position is
+/// a valid sky, and `false` if it is not. Fails if the mask does not cover the position,
+/// because it was computed only for some chunks.
+#[derive(Debug, Args)]
+#[command(long_about)]
+pub struct CheckArgs {
+    /// Parquet file with the mask.
+    #[arg(value_name = "MASK")]
+    pub mask: PathBuf,
+
+    /// Right ascension (ICRS), in degrees.
+    #[arg(allow_negative_numbers = true)]
+    pub ra: f64,
+
+    /// Declination (ICRS), in degrees.
+    #[arg(allow_negative_numbers = true)]
+    pub dec: f64,
 }
 
 /// The options of the commands that process the sky in chunks.
@@ -169,5 +191,12 @@ mod tests {
             Some(vec!["tycho2".to_owned()])
         );
         assert!(Cli::try_parse_from(["sdss-skies", "mask"]).is_err());
+
+        let cli = Cli::parse_from(["sdss-skies", "check", "m.parquet", "45.5", "-30.2"]);
+        let Command::Check(args) = cli.command else {
+            panic!("not check");
+        };
+        assert_eq!(args.mask, PathBuf::from("m.parquet"));
+        assert_eq!((args.ra, args.dec), (45.5, -30.2));
     }
 }

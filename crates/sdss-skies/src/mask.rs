@@ -133,6 +133,7 @@ mod tests {
     use std::time::Duration;
 
     use cdshealpix::nested;
+    use sdss_skies::SkyMask;
 
     use super::*;
     use crate::output::tests::read_mask;
@@ -220,6 +221,7 @@ mod tests {
         };
         let n_pixels = 1u64 << (2 * (order - chunk_order));
         let mut total_valid = 0;
+        let mut sky_mask = SkyMask::open(&output).unwrap();
         for (chunk, n_valid, mask) in &rows {
             let mut count = 0;
             for bit in 0..n_pixels {
@@ -240,6 +242,13 @@ mod tests {
                     mask[(bit / 8) as usize] & (1 << (bit % 8)) != 0
                 };
                 assert_eq!(stored, valid, "chunk {chunk} pixel {bit}");
+                assert_eq!(
+                    sky_mask
+                        .is_valid(lon.to_degrees(), lat.to_degrees())
+                        .unwrap(),
+                    Some(valid),
+                    "chunk {chunk} pixel {bit}"
+                );
                 count += u64::from(valid);
             }
             assert_eq!(count, *n_valid);
