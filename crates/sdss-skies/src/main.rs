@@ -15,9 +15,10 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use sdss_skies::SkyMask;
 use simplelog::{ColorChoice, ConfigBuilder, LevelFilter, TermLogger, TerminalMode};
 
-use crate::cli::{Cli, Command, RunArgs};
+use crate::cli::{CheckArgs, Cli, Command, RunArgs};
 use crate::config::{Config, Kind};
 use crate::runner::Options;
 
@@ -60,7 +61,23 @@ fn main() -> anyhow::Result<()> {
             }
             sky_catalogue::run(&config, &options)
         }
+        Command::Check(args) => check(&args),
     }
+}
+
+/// Runs the `check` command.
+fn check(args: &CheckArgs) -> anyhow::Result<()> {
+    let mut mask = SkyMask::open(&args.mask)?;
+    let Some(valid) = mask.is_valid(args.ra, args.dec)? else {
+        bail!(
+            "the mask {} does not cover ({}, {})",
+            args.mask.display(),
+            args.ra,
+            args.dec
+        );
+    };
+    println!("{valid}");
+    Ok(())
 }
 
 /// Loads the configuration and applies the command-line options. Returns `None` if a
