@@ -1,0 +1,37 @@
+#%yanny
+#
+# File for testing the conversion, with most of the features of the format.
+#
+MJD 61301           # Modified Julian Date of latest edit
+version 1.6.1
+temperature 14.8
+instruments BOSS APOGEE
+note "a # in a string" # and a comment
+label header        # Same name as a column
+
+typedef enum {
+    BOSS,
+    APOGEE
+} FIBERTYPE;
+
+typedef struct {
+    short id;           # A comment; with {marks}
+    long catalogid;
+    FIBERTYPE fiberType;
+    float mag[3];
+    char label[20];
+    char names[2][10];
+    double ra;
+    int mjd;
+} FIBERMAP;
+
+typedef struct {
+    int flag<2>;        # Archaic array notation
+} Old;
+
+FIBERMAP 1 27021603102309277 APOGEE {-999.0 14.5 nan} "" {a "b c"} 246.5340567559872 5
+fibermap 2 -999 BOSS {1 2 3} \
+    "#hashtag" {"" {}} -0.5 6 # A comment
+old {1 2}
+OLD {3 4}
+OLD {5 6}

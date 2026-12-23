@@ -1526,6 +1526,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdss-yanny-to-parquet"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "log",
+ "parquet",
+ "simplelog",
+]
+
+[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
