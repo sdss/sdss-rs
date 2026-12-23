@@ -1,5 +1,6 @@
 //! Command-line interface definition.
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -68,6 +69,10 @@ pub struct Cli {
     /// is valid) and the other ones as text. Use `--null ""` for empty strings.
     #[arg(long = "null", value_name = "VALUE", allow_negative_numbers = true)]
     pub nulls: Vec<String>,
+
+    /// Number of files to convert at the same time.
+    #[arg(short, long, value_name = "N", default_value = "1")]
+    pub jobs: NonZeroUsize,
 
     /// Overwrite the output files if they exist.
     #[arg(long)]

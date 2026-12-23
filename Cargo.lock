@@ -1533,6 +1533,7 @@ dependencies = [
  "clap",
  "log",
  "parquet",
+ "rayon",
  "simplelog",
 ]
 

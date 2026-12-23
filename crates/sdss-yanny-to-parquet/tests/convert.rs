@@ -308,7 +308,10 @@ fn files_of_other_inputs_are_not_overwritten() {
     let dir = with_file("clash", TEST_FILE);
     fs::write(dir.join("test_old.par"), ONE).unwrap();
     let error = run_error(&dir, &["test.par", "test_old.par", "--overwrite"]);
-    assert!(error.contains("already written"), "{error}");
+    assert!(
+        error.contains("also the output of another"),
+        "{error}"
+    );
     let (names, _) = read(&dir.join("test_old.parquet"));
     assert_eq!(names.last().unwrap(), "old_flag");
 }
@@ -454,4 +457,50 @@ fn file_list() {
     assert!(error.contains("no files to convert"), "{error}");
     let error = run_error(&dir, &[]);
     assert!(error.contains("required"), "{error}");
+}
+
+#[test]
+fn jobs() {
+    let dir = directory("jobs");
+    let mut list = String::new();
+    for index in 0..50 {
+        let text = format!("k {index}\ntypedef struct {{ int a; }} T;\nT {index}\n");
+        fs::write(dir.join(format!("{index}.par")), text).unwrap();
+        list += &format!("{index}.par\n");
+    }
+    fs::write(dir.join("list"), &list).unwrap();
+    run_ok(&dir, &["-l", "list", "-d", "out", "--jobs", "4"]);
+    assert_eq!(files(&dir.join("out")).len(), 50);
+    for index in 0..50 {
+        assert_eq!(
+            read(&dir.join(format!("out/{index}.parquet"))).1,
+            [format!("{{k: {index}, t_a: {index}}}")]
+        );
+    }
+
+    // All the failures are counted and the other files are converted.
+    fs::write(dir.join("7.par"), "T {").unwrap();
+    fs::write(dir.join("8.par"), "typedef").unwrap();
+    fs::write(dir.join("list"), list + "none.par\n").unwrap();
+    let error = run_error(&dir, &["-l", "list", "-d", "bad", "-j", "4"]);
+    assert!(error.contains("2 of 51 files"), "{error}");
+    assert_eq!(files(&dir.join("bad")).len(), 49);
+
+    let error = run_error(&dir, &["-l", "list", "-j", "0"]);
+    assert!(error.contains("--jobs"), "{error}");
+}
+
+#[test]
+fn jobs_do_not_write_the_same_file() {
+    let dir = with_file("jobs-clash", TEST_FILE);
+    fs::write(dir.join("test_old.par"), ONE).unwrap();
+    for _ in 0..20 {
+        let args = ["test.par", "test_old.par", "--overwrite", "-j", "2"];
+        let error = run_error(&dir, &args);
+        assert!(
+            error.contains("also the output of another"),
+            "{error}"
+        );
+        assert!(error.contains("1 of 2 files"), "{error}");
+    }
 }

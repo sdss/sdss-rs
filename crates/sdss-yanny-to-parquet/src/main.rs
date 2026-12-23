@@ -7,10 +7,12 @@ mod yanny;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Mutex, PoisonError};
 use std::{fs, io};
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use rayon::iter::{ParallelBridge, ParallelIterator};
 use simplelog::{ColorChoice, ConfigBuilder, LevelFilter, TermLogger, TerminalMode};
 
 use crate::cli::Cli;
@@ -80,19 +82,30 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
             .with_context(|| format!("failed to create {}", directory.display()))?;
     }
 
-    // Files written in this run, which cannot be overwritten.
-    let mut written = HashSet::new();
+    let claimed = Claimed::default();
     if let [(input, output)] = files.as_slice() {
-        return convert(cli, input, output, &options, &mut written);
+        return convert(cli, input, output, &options, &claimed);
     }
-    let mut n_failed = 0;
-    for (input, output) in &files {
-        log::debug!("Converting {}.", input.display());
-        if let Err(error) = convert(cli, input, output, &options, &mut written) {
-            log::error!("{}: {error:#}", input.display());
-            n_failed += 1;
-        }
-    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(cli.jobs.get())
+        .build()
+        .context("failed to start the threads")?;
+    // The files are taken in order, one by one, so that files that are close in the disk are
+    // read at about the same time.
+    let n_failed = pool.install(|| {
+        files
+            .iter()
+            .par_bridge()
+            .filter(|(input, output)| {
+                log::debug!("Converting {}.", input.display());
+                let result = convert(cli, input, output, &options, &claimed);
+                if let Err(error) = &result {
+                    log::error!("{}: {error:#}", input.display());
+                }
+                result.is_err()
+            })
+            .count()
+    });
     if n_failed > 0 {
         bail!(
             "{n_failed} of {} files could not be converted",
@@ -100,6 +113,26 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// The output files of the input files converted so far, or being converted. They cannot be
+/// written for another input file, even with `--overwrite`.
+#[derive(Default)]
+struct Claimed(Mutex<HashSet<PathBuf>>);
+
+impl Claimed {
+    /// Claims some files, or fails if any of them is already claimed.
+    fn claim<'a>(&self, paths: impl Iterator<Item = &'a PathBuf> + Clone) -> anyhow::Result<()> {
+        let mut claimed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(path) = paths.clone().find(|path| claimed.contains(*path)) {
+            bail!(
+                "{} is also the output of another input file",
+                path.display()
+            );
+        }
+        claimed.extend(paths.cloned());
+        Ok(())
+    }
 }
 
 /// Reads a list of files, one per line, from a file or, if it is `-`, the standard input.
@@ -145,7 +178,7 @@ fn convert(
     input_path: &Path,
     output: &Path,
     options: &Options,
-    written: &mut HashSet<PathBuf>,
+    claimed: &Claimed,
 ) -> anyhow::Result<()> {
     let input = input_path.display();
     let bytes = fs::read(input_path).with_context(|| format!("failed to read {input}"))?;
@@ -168,15 +201,11 @@ fn convert(
 
     let outputs = outputs(&yanny, output, cli.structure.as_deref())?;
 
+    claimed.claim(outputs.iter().map(|(path, _)| path))?;
+
     // Check all the files before writing any of them.
     for (path, table) in &outputs {
         output::check(&yanny.header, *table, options)?;
-        if written.contains(path) {
-            bail!(
-                "{} was already written for another input file",
-                path.display()
-            );
-        }
         if !path.exists() {
             continue;
         }
@@ -207,7 +236,6 @@ fn convert(
             path.display(),
             table.map_or(1, |table| table.n_rows)
         );
-        written.insert(path);
     }
     Ok(())
 }

@@ -32,9 +32,12 @@ Relative paths in the list are relative to the current directory, not to the fil
 | `--keep-case` | Keep the original case of the names, instead of converting them to lowercase. |
 | `--header-as-strings` | Write all the header keywords as strings, instead of inferring their types. |
 | `--null <VALUE>` | Replace this value with nulls. Can be repeated. See [below](#null-values). |
+| `-j`, `--jobs <N>` | Number of files to convert at the same time. Defaults to 1. |
 | `--overwrite` | Overwrite the output files if they exist. Otherwise, the conversion fails. |
 | `-q`, `--quiet` | Do not output anything, including warnings and errors. |
 | `--debug` | Show debug messages, including the files written. |
+
+To convert many files faster, use `--jobs` to convert several at the same time. Reading the files is usually slower than converting them, so the best value depends on the disk more than on the number of cores.
 
 If there are no problems, nothing is output. Warnings and errors are written to the standard error. With `--quiet`, not even those are shown, and the exit status is the only sign that a file could not be converted.
 
