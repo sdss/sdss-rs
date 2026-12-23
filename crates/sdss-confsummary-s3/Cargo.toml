@@ -1,6 +1,6 @@
 [package]
 name = "sdss-confsummary-s3"
-version = "0.1.0-alpha.0"
+version = "0.1.0"
 description = "Move the Parquet confSummary files to an S3 bucket, and sync the bucket to a local directory."
 readme = "README.md"
 authors.workspace = true
