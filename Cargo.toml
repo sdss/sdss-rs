@@ -36,6 +36,7 @@ serde_json = "1"
 serde_norway = "0.9"
 sha2 = "0.11"
 simplelog = "0.12"
+tokio = "1"
 ureq = { version = "3", default-features = false }
 
 # Internal crates. Add new workspace crates here so they can depend on each other with
