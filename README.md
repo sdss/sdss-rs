@@ -13,6 +13,7 @@ A collection of Rust-based tools for SDSS-VI, organised as a single Cargo worksp
 | [`sdss-db-subset`](crates/sdss-db-subset/) | binary | Copy the subset of catalogue tables associated with a set of targets between databases. |
 | [`sdss-knn`](crates/sdss-knn/) | library | Nearest-neighbour and radius matching of sky coordinates. |
 | [`sdss-skies`](crates/sdss-skies/) | binary, library | Find and characterise valid sky positions: all-sky HEALPix masks of valid skies and sky catalogues. |
+| [`sdss-yanny-to-parquet`](crates/sdss-yanny-to-parquet/) | binary | Convert Yanny parameter files to Parquet. |
 
 Each crate has its own `README.md` with specific instructions. The API documentation is published at <https://sdss.github.io/sdss-rs/> on every push to `main`.
 
