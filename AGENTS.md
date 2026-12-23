@@ -33,6 +33,7 @@ There are two kinds of crates: library crates, which provide shared functionalit
 - Do not commit or push anything without explicit permission.
 - Unless explicitly asked, commit the changes directly to main, but do not commit and push in one action, since the user may change their mind and want to open a PR with the just committed changes.
 - Try to follow the 72/80 rule for commit messages. It's OK to go a bit over 72 (but ideally no more than 80 characters) if necessary for clarity.
+- If the change affects a crate rather than the entire repo, start the commit or PR title with the crate name, e.g., `sdss-db: update dependencies`.
 - Keep PR titles reasonably short (ideally no more than 60 characters but more if needed for clarity).
 - Unless directed otherwise, merge PRs with a squash merge, and make the squash commit follow the same format GitHub uses by default: `<PR title> (#<PR-number>)` as the subject, and the messages of the commits in the PR as the body, each starting with `*` and separated by a blank line (for example, `gh pr merge <PR-number> --squash`, which uses this format). After merging, unless directed otherwise, switch to `main`, pull the merge commit, and delete the PR branch both locally and in the remote.
 
