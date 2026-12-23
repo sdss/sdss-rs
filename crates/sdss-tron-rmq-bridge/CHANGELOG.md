@@ -4,4 +4,4 @@
 
 ### 🚀 New
 
-- Initial version, with a `listen` command that shows the replies received from Tron as the messages that would be published to RabbitMQ.
+- Initial version. The `run` command publishes to RabbitMQ the replies of the actors connected to Tron, and sends to Tron the commands received from RabbitMQ. The `listen` command shows the messages that would be published.

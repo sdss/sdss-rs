@@ -5,9 +5,16 @@
 //! - [`keywords`] converts keywords from the Tron format to JSON.
 //! - [`value`] converts the JSON messages of CLU actors to keywords in the Tron format.
 //! - [`message`] builds the messages published to the exchange.
-//! - [`client`] connects to Tron and receives its output.
+//! - [`commands`] tracks the commands sent to Tron and assigns their numbers.
+//! - [`client`] connects to Tron, and [`broker`] to RabbitMQ.
+//! - [`bridge`] joins the two sides.
+//! - [`config`] reads the configuration file.
 
+pub mod bridge;
+pub mod broker;
 pub mod client;
+pub mod commands;
+pub mod config;
 pub mod hub;
 pub mod keywords;
 pub mod message;

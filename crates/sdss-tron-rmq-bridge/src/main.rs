@@ -6,12 +6,16 @@ use std::io::{ErrorKind, Write};
 
 use anyhow::Context;
 use clap::Parser;
-use sdss_tron_rmq_bridge::client;
+use sdss_tron_rmq_bridge::broker::Settings;
+use sdss_tron_rmq_bridge::client::Event;
+use sdss_tron_rmq_bridge::config::Config;
 use sdss_tron_rmq_bridge::message::Message;
+use sdss_tron_rmq_bridge::{bridge, client};
 use simplelog::{ColorChoice, ConfigBuilder, LevelFilter, TermLogger, TerminalMode};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::mpsc;
 
-use crate::cli::{Cli, Command, ListenArgs};
+use crate::cli::{Cli, Command, ListenArgs, RunArgs};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
@@ -32,38 +36,78 @@ async fn main() -> anyhow::Result<()> {
         ColorChoice::Auto,
     )?;
 
+    let mut interrupt =
+        signal(SignalKind::interrupt()).context("failed to install the signal handler")?;
     let mut terminate =
         signal(SignalKind::terminate()).context("failed to install the signal handler")?;
-    let Command::Listen(args) = cli.command;
-    tokio::select! {
-        () = listen(&args) => {}
-        _ = terminate.recv() => log::info!("Terminated: stopping."),
-        result = tokio::signal::ctrl_c() => {
-            result.context("failed to wait for the interrupt signal")?;
-            log::info!("Interrupted: stopping.");
+    let shutdown = async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        log::info!("Interrupted: stopping.");
+    };
+
+    match cli.command {
+        Command::Run(args) => run(args, shutdown).await,
+        Command::Listen(args) => {
+            tokio::select! {
+                () = listen(args) => {}
+                () = shutdown => {}
+            }
+            Ok(())
         }
     }
-    Ok(())
+}
+
+async fn run(args: RunArgs, shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
+    let config = Config::read(&args.config)?;
+    log::info!(
+        "Starting sdss-tron-rmq-bridge v{}",
+        env!("CARGO_PKG_VERSION")
+    );
+    if config.legacy.is_empty() {
+        log::warn!("There are no legacy actors, so no commands will be sent to Tron.");
+    } else {
+        log::info!(
+            "Receiving commands for {}.",
+            config.legacy.join(", ")
+        );
+    }
+    let settings = Settings {
+        url: args.rabbitmq_url,
+        exchange: args.exchange,
+        actors: config.legacy,
+    };
+    bridge::run(
+        args.tron.tron_host,
+        args.tron.tron_port,
+        settings,
+        shutdown,
+    )
+    .await
 }
 
 /// Writes the messages to the standard output.
-async fn listen(args: &ListenArgs) {
-    client::listen(
-        &args.tron.tron_host,
-        args.tron.tron_port,
-        |reply| {
-            let message = Message::from(reply);
-            if !args.actors.is_empty() && !args.actors.contains(&message.headers.sender) {
+async fn listen(args: ListenArgs) {
+    let (sender, mut events) = mpsc::channel(1);
+    tokio::spawn(async move {
+        client::run(&args.tron.tron_host, args.tron.tron_port, sender).await;
+    });
+    while let Some(event) = events.recv().await {
+        let Event::Reply(reply) = event else {
+            continue;
+        };
+        let message = Message::new(reply, None);
+        if !args.actors.is_empty() && !args.actors.contains(&message.headers.sender) {
+            continue;
+        }
+        let line = serde_json::to_string(&message).expect("the message is valid JSON");
+        if let Err(error) = writeln!(std::io::stdout(), "{line}") {
+            if error.kind() == ErrorKind::BrokenPipe {
                 return;
             }
-            let line = serde_json::to_string(&message).expect("the message is valid JSON");
-            if let Err(error) = writeln!(std::io::stdout(), "{line}") {
-                if error.kind() == ErrorKind::BrokenPipe {
-                    std::process::exit(0);
-                }
-                log::error!("Failed to write a message: {error}.");
-            }
-        },
-    )
-    .await;
+            log::error!("Failed to write a message: {error}.");
+        }
+    }
 }

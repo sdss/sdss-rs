@@ -1,5 +1,7 @@
 //! Lines that Tron sends to its clients.
 
+use serde_json::Value;
+
 use crate::keywords::Keywords;
 
 /// Prefix of the sender of the replies to `keys getFor=<actor>`.
@@ -49,6 +51,24 @@ impl HubReply {
     /// Whether the reply is to a command sent through Tron.
     pub fn is_to_command(&self) -> bool {
         !self.commander.starts_with('.')
+    }
+
+    /// Whether this is the last reply to the command.
+    pub fn is_done(&self) -> bool {
+        matches!(self.code, ':' | 'f')
+    }
+
+    /// The actors connected to Tron, if this is the list that Tron sends when an actor
+    /// connects or disconnects.
+    pub fn connected_actors(&self) -> Option<Vec<&str>> {
+        if self.actor != "hub" {
+            return None;
+        }
+        match self.keywords.get("Actors")? {
+            Value::Array(actors) => Some(actors.iter().filter_map(Value::as_str).collect()),
+            Value::String(actor) => Some(vec![actor]),
+            _ => None,
+        }
     }
 
     /// The actor to which the keywords belong, and whether they are values stored by Tron
@@ -106,6 +126,27 @@ mod tests {
 
         let reply = HubReply::parse("RMQ.x 5 keys_tcc i TAI=5.3").unwrap();
         assert_eq!(reply.sender(), ("tcc", true));
+    }
+
+    #[test]
+    fn reads_the_list_of_actors() {
+        let actors = |line| HubReply::parse(line).unwrap();
+        assert_eq!(
+            actors(r#".hub 0 hub i Actors="hub","tcc""#).connected_actors(),
+            Some(vec!["hub", "tcc"])
+        );
+        assert_eq!(
+            actors(r#".hub 0 hub i Actors="hub""#).connected_actors(),
+            Some(vec!["hub"])
+        );
+        assert_eq!(
+            actors(".hub 0 hub i users").connected_actors(),
+            None
+        );
+        assert_eq!(
+            actors(r#".x 0 x i Actors="hub""#).connected_actors(),
+            None
+        );
     }
 
     #[test]

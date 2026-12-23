@@ -19,11 +19,14 @@ path = "src/main.rs"
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
+futures-util = { workspace = true }
+lapin = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_norway = { workspace = true }
 simplelog = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [lints]
 workspace = true
