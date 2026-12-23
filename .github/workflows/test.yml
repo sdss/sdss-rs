@@ -14,9 +14,21 @@ jobs:
   test:
     name: Cargo test
     runs-on: ubuntu-latest
+    services:
+      # Used by the tests of sdss-tron-rmq-bridge.
+      rabbitmq:
+        image: rabbitmq:4-alpine
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 12
     env:
       # Overrides `target-cpu=native` from .cargo/config.toml.
       RUSTFLAGS: ""
+      SDSS_TRON_RMQ_BRIDGE_TEST_RABBITMQ_URL: amqp://guest:guest@127.0.0.1:5672/%2f
     steps:
       - name: Checkout
         uses: actions/checkout@v7

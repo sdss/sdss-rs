@@ -1,0 +1,32 @@
+[package]
+name = "sdss-tron-rmq-bridge"
+version = "0.1.0-alpha.1"
+description = "Bridge between the Tron hub and a RabbitMQ exchange with CLU actors."
+readme = "README.md"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sdss_tron_rmq_bridge"
+
+[[bin]]
+name = "sdss-tron-rmq-bridge"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+futures-util = { workspace = true }
+lapin = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_norway = { workspace = true }
+simplelog = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+
+[lints]
+workspace = true
