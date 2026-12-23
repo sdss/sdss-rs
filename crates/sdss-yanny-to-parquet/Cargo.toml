@@ -1,6 +1,6 @@
 [package]
 name = "sdss-yanny-to-parquet"
-version = "0.1.0-alpha.0"
+version = "0.1.0"
 description = "Convert Yanny parameter files to Parquet."
 readme = "README.md"
 authors.workspace = true
