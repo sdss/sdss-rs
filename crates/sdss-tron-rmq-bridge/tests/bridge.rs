@@ -11,8 +11,8 @@ use lapin::options::{
 };
 use lapin::types::{AMQPValue, FieldTable};
 use lapin::{BasicProperties, Channel, Connection, ConnectionProperties, Consumer, ExchangeKind};
-use sdss_tron_rmq_bridge::bridge;
-use sdss_tron_rmq_bridge::broker::Settings;
+use sdss_tron_rmq_bridge::bridge::{self, Options};
+use sdss_tron_rmq_bridge::config::{Config, MigratedActor};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -22,17 +22,23 @@ use tokio::time::timeout;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Settings with an exchange and an actor that are not used by other tests.
-fn settings(test: &str) -> Option<Settings> {
+/// Options with an exchange and a legacy actor that are not used by other tests.
+fn options(test: &str) -> Option<Options> {
     let Ok(url) = std::env::var("SDSS_TRON_RMQ_BRIDGE_TEST_RABBITMQ_URL") else {
         eprintln!("Skipped: SDSS_TRON_RMQ_BRIDGE_TEST_RABBITMQ_URL is not set.");
         return None;
     };
     let id = std::process::id();
-    Some(Settings {
-        url,
+    Some(Options {
+        config: Config {
+            legacy: vec![format!("tcc_{test}_{id}")],
+            ..Default::default()
+        },
+        tron_host: "127.0.0.1".to_string(),
+        tron_port: 0,
+        listen_host: "127.0.0.1".to_string(),
+        rabbitmq_url: url,
         exchange: format!("test_{test}_{id}"),
-        actors: vec![format!("tcc_{test}_{id}")],
     })
 }
 
@@ -42,16 +48,15 @@ struct Bridge {
 }
 
 impl Bridge {
-    fn start(port: u16, settings: Settings) -> Self {
+    fn start(tron_port: u16, options: Options) -> Self {
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(bridge::run(
-            "127.0.0.1".to_string(),
-            port,
-            settings,
-            async {
-                let _ = stopped.await;
-            },
-        ));
+        let options = Options {
+            tron_port,
+            ..options
+        };
+        let task = tokio::spawn(bridge::run(options, async {
+            let _ = stopped.await;
+        }));
         Self { stop, task }
     }
 
@@ -66,16 +71,23 @@ struct Client {
     _connection: Connection,
     channel: Channel,
     replies: Consumer,
-    settings: Settings,
+    options: Options,
 }
 
 impl Client {
-    async fn connect(settings: &Settings) -> Self {
-        let connection = Connection::connect(&settings.url, ConnectionProperties::default())
-            .await
-            .unwrap();
+    async fn connect(options: &Options) -> Self {
+        Self::connect_as(options, "client").await
+    }
+
+    async fn connect_as(options: &Options, name: &str) -> Self {
+        let connection = Connection::connect(
+            &options.rabbitmq_url,
+            ConnectionProperties::default(),
+        )
+        .await
+        .unwrap();
         let channel = connection.create_channel().await.unwrap();
-        let exchange = settings.exchange.as_str();
+        let exchange = options.exchange.as_str();
         channel
             .exchange_declare(
                 exchange.into(),
@@ -88,7 +100,7 @@ impl Client {
             )
             .await
             .unwrap();
-        let queue = format!("{exchange}_replies");
+        let queue = format!("{exchange}_{name}_replies");
         channel
             .queue_declare(
                 queue.as_str().into(),
@@ -126,23 +138,33 @@ impl Client {
             _connection: connection,
             channel,
             replies,
-            settings: settings.clone(),
+            options: options.clone(),
         }
     }
 
     async fn command(&self, command_string: &str, command_id: &str) {
-        let actor = &self.settings.actors[0];
+        let actor = &self.options.config.legacy[0];
+        self.command_as(
+            &format!("test-client.{actor}"),
+            command_string,
+            command_id,
+        )
+        .await;
+    }
+
+    async fn command_as(&self, commander_id: &str, command_string: &str, command_id: &str) {
+        let actor = &self.options.config.legacy[0];
         let mut headers = FieldTable::default();
         for (name, value) in [
             ("command_id", command_id.to_string()),
-            ("commander_id", format!("test-client.{actor}")),
+            ("commander_id", commander_id.to_string()),
         ] {
             headers.insert(name.into(), AMQPValue::LongString(value.into()));
         }
         let _confirm = self
             .channel
             .basic_publish(
-                self.settings.exchange.as_str().into(),
+                self.options.exchange.as_str().into(),
                 format!("command.{actor}").into(),
                 BasicPublishOptions::default(),
                 json!({ "command_string": command_string })
@@ -197,13 +219,13 @@ async fn read_line(stream: &mut BufReader<TcpStream>) -> String {
 
 #[tokio::test]
 async fn joins_tron_and_the_exchange() {
-    let Some(settings) = settings("joins") else {
+    let Some(options) = options("joins") else {
         return;
     };
-    let actor = settings.actors[0].clone();
-    let mut client = Client::connect(&settings).await;
+    let actor = options.config.legacy[0].clone();
+    let mut client = Client::connect(&options).await;
     let tron = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let bridge = Bridge::start(tron.local_addr().unwrap().port(), settings);
+    let bridge = Bridge::start(tron.local_addr().unwrap().port(), options);
     let mut stream = accept(&tron).await;
 
     // A reply that is not to a command.
@@ -272,12 +294,12 @@ async fn joins_tron_and_the_exchange() {
 
 #[tokio::test]
 async fn running_commands_fail_when_the_bridge_stops() {
-    let Some(settings) = settings("stops") else {
+    let Some(options) = options("stops") else {
         return;
     };
-    let mut client = Client::connect(&settings).await;
+    let mut client = Client::connect(&options).await;
     let tron = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let bridge = Bridge::start(tron.local_addr().unwrap().port(), settings);
+    let bridge = Bridge::start(tron.local_addr().unwrap().port(), options);
     let mut stream = accept(&tron).await;
 
     // The connection is reported to the bridge before any reply.
@@ -296,15 +318,15 @@ async fn running_commands_fail_when_the_bridge_stops() {
 
 #[tokio::test]
 async fn fails_if_the_actor_is_already_in_the_exchange() {
-    let Some(settings) = settings("twice") else {
+    let Some(options) = options("twice") else {
         return;
     };
     let tron = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = tron.local_addr().unwrap().port();
-    let bridge = Bridge::start(port, settings.clone());
+    let bridge = Bridge::start(port, options.clone());
     accept(&tron).await;
 
-    let other = Bridge::start(port, settings);
+    let other = Bridge::start(port, options);
     let error = timeout(TIMEOUT, other.task).await.unwrap().unwrap();
     let error = format!("{:#}", error.unwrap_err());
     assert!(
@@ -312,4 +334,239 @@ async fn fails_if_the_actor_is_already_in_the_exchange() {
         "{error}"
     );
     bridge.stop().await;
+}
+
+/// A migrated actor in the exchange, as those in CLU.
+struct Actor {
+    name: String,
+    client: Client,
+    commands: Consumer,
+}
+
+impl Actor {
+    async fn connect(client: Client, name: &str) -> Self {
+        let queue = format!("{name}_commands");
+        let channel = &client.channel;
+        channel
+            .queue_declare(
+                queue.as_str().into(),
+                QueueDeclareOptions {
+                    exclusive: true,
+                    ..Default::default()
+                },
+                FieldTable::default(),
+            )
+            .await
+            .unwrap();
+        channel
+            .queue_bind(
+                queue.as_str().into(),
+                client.options.exchange.as_str().into(),
+                format!("command.{name}.#").into(),
+                QueueBindOptions::default(),
+                FieldTable::default(),
+            )
+            .await
+            .unwrap();
+        let commands = channel
+            .basic_consume(
+                queue.as_str().into(),
+                "commands".into(),
+                BasicConsumeOptions {
+                    no_ack: true,
+                    ..Default::default()
+                },
+                FieldTable::default(),
+            )
+            .await
+            .unwrap();
+        Self {
+            name: name.to_string(),
+            client,
+            commands,
+        }
+    }
+
+    async fn command(&mut self) -> Reply {
+        let delivery = timeout(TIMEOUT, self.commands.next()).await.unwrap();
+        Reply(delivery.unwrap().unwrap())
+    }
+
+    /// Replies to a command, or to all.
+    async fn reply(&self, command: Option<&Reply>, code: &str, body: Value) {
+        let mut headers = FieldTable::default();
+        let mut add = |name: &str, value: &str| {
+            headers.insert(name.into(), AMQPValue::LongString(value.into()));
+        };
+        add("sender", &self.name);
+        add("message_code", code);
+        let mut routing_key = "reply.broadcast".to_string();
+        if let Some(command) = command {
+            let commander = command.header("commander_id").unwrap();
+            add("commander_id", &commander);
+            add(
+                "command_id",
+                &command.header("command_id").unwrap(),
+            );
+            routing_key = format!("reply.{commander}");
+        }
+        let _confirm = self
+            .client
+            .channel
+            .basic_publish(
+                self.client.options.exchange.as_str().into(),
+                routing_key.into(),
+                BasicPublishOptions::default(),
+                body.to_string().as_bytes(),
+                BasicProperties::default().with_headers(headers),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// Connects to an actor as Tron, waiting until the bridge is listening.
+async fn connect_to_actor(port: u16) -> BufReader<TcpStream> {
+    for _ in 0..100 {
+        if let Ok(stream) = TcpStream::connect(("127.0.0.1", port)).await {
+            return BufReader::new(stream);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the bridge is not listening");
+}
+
+/// Adds a migrated actor and returns its name and port.
+async fn migrate(options: &mut Options) -> (String, u16) {
+    let name = options.config.legacy[0].replace("tcc", "cherno");
+    let port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    options
+        .config
+        .migrated
+        .insert(name.clone(), MigratedActor { port });
+    (name, port)
+}
+
+#[tokio::test]
+async fn tron_can_use_a_migrated_actor() {
+    let Some(mut options) = options("migrated") else {
+        return;
+    };
+    let (name, port) = migrate(&mut options).await;
+    let mut client = Client::connect(&options).await;
+    let tron = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bridge = Bridge::start(tron.local_addr().unwrap().port(), options);
+    let mut hub = accept(&tron).await;
+
+    // Tron did not connect to the actor, so it is asked to do it.
+    assert_eq!(
+        read_line(&mut hub).await,
+        format!("RMQ.bridge 60000 hub startNubs {name}\n")
+    );
+    let mut stream = connect_to_actor(port).await;
+    assert_eq!(
+        read_line(&mut stream).await,
+        "1 0 i yourUserID=1\n"
+    );
+
+    // The actor is not running.
+    stream.write_all(b".hub 1 ping\n").await.unwrap();
+    let line = read_line(&mut stream).await;
+    assert!(line.starts_with("1 1 f error="), "{line}");
+    assert!(
+        line.contains("not connected to RabbitMQ"),
+        "{line}"
+    );
+
+    // A command that runs another one in a legacy actor.
+    let legacy = client.options.config.legacy[0].clone();
+    let mut actor = Actor::connect(
+        Client::connect_as(&client.options, "actor").await,
+        &name,
+    )
+    .await;
+    stream.write_all(b"APO.jose 2 expose 1\n").await.unwrap();
+    let command = actor.command().await;
+    assert_eq!(
+        command.body(),
+        json!({"command_string": "expose 1"})
+    );
+    let commander = command.header("commander_id").unwrap();
+    assert_eq!(commander, format!("tron.APO.jose.{name}"));
+    let id = command.header("command_id").unwrap();
+    client
+        .command_as(&format!("{commander}.{legacy}"), "status", &id)
+        .await;
+    let line = read_line(&mut hub).await;
+    assert_eq!(
+        line,
+        format!("APO.jose.{name} 1 {legacy} status\n")
+    );
+    hub.write_all(format!("APO.jose.{name} 1 {legacy} : a=1\n").as_bytes())
+        .await
+        .unwrap();
+    let reply = client.reply().await;
+    assert_eq!(reply.header("sender").as_ref(), Some(&legacy));
+    assert_eq!(reply.header("command_id").as_ref(), Some(&id));
+
+    // Its replies are sent to Tron, and are not published again when Tron repeats them.
+    actor
+        .reply(None, "i", json!({"temperature": [1.5, null]}))
+        .await;
+    actor
+        .reply(Some(&command), ":", json!({"text": "a;b"}))
+        .await;
+    for (line, commander) in [
+        (
+            "0 0 i temperature=1.5,None\n",
+            format!(".{name} 0"),
+        ),
+        ("1 2 : text=\"a;b\"\n", "APO.jose 2".to_string()),
+    ] {
+        let received = read_line(&mut stream).await;
+        assert_eq!(received, line);
+        let (_, keywords) = received.split_at(4);
+        hub.write_all(format!("{commander} {name} {keywords}").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(
+            client.reply().await.header("sender"),
+            Some(name.clone())
+        );
+    }
+    hub.write_all(b".hub 0 hub i last\n").await.unwrap();
+    assert_eq!(
+        client.reply().await.header("sender").as_deref(),
+        Some("hub")
+    );
+
+    // The actor stops, and later the bridge.
+    stream.write_all(b"APO.jose 3 expose 2\n").await.unwrap();
+    actor.command().await;
+    drop(actor);
+    let line = read_line(&mut stream).await;
+    assert!(line.starts_with("1 3 f error="), "{line}");
+
+    let mut actor = Actor::connect(
+        Client::connect_as(&client.options, "actor").await,
+        &name,
+    )
+    .await;
+    stream.write_all(b"APO.jose 4 expose 3\n").await.unwrap();
+    actor.command().await;
+    // The checks do not affect the commands of an actor that is connected.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    bridge.stop().await;
+    let line = read_line(&mut stream).await;
+    assert!(line.starts_with("1 4 f error="), "{line}");
+    assert!(
+        line.contains("bridge to Tron was stopped"),
+        "{line}"
+    );
+    assert_eq!(read_line(&mut stream).await, "");
 }

@@ -6,8 +6,8 @@ use clap::{Args, Parser, Subcommand};
 
 /// Bridge between the Tron hub and a RabbitMQ exchange with CLU actors.
 ///
-/// It publishes the replies of all the actors connected to Tron, and sends to Tron the
-/// commands to the actors defined in the configuration file.
+/// It makes the legacy actors connected to Tron available in RabbitMQ, and the actors
+/// migrated to RabbitMQ available in Tron, so that they can be migrated in any order.
 #[derive(Debug, Parser)]
 #[command(version, about, long_about)]
 pub struct Cli {
@@ -59,6 +59,17 @@ pub struct RunArgs {
 
     #[command(flatten)]
     pub tron: TronArgs,
+
+    /// Address in which to wait for Tron to connect to the migrated actors. Use `0.0.0.0` if
+    /// Tron is running in another host.
+    #[arg(
+        long,
+        env = "SDSS_TRON_RMQ_BRIDGE_LISTEN_HOST",
+        value_name = "HOST",
+        default_value = "127.0.0.1",
+        help_heading = "Tron options"
+    )]
+    pub listen_host: String,
 
     /// URL of RabbitMQ. Prefer the environment variable if it has a password: a value given
     /// in the command line is visible to other users of the host.

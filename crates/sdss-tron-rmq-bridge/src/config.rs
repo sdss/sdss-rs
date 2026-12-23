@@ -1,6 +1,6 @@
 //! Configuration file.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, bail};
@@ -14,6 +14,17 @@ pub struct Config {
     /// the actors are published, whether or not they are in the list.
     #[serde(default)]
     pub legacy: Vec<String>,
+    /// Actors connected to RabbitMQ that are available in Tron.
+    #[serde(default)]
+    pub migrated: BTreeMap<String, MigratedActor>,
+}
+
+/// An actor connected to RabbitMQ.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MigratedActor {
+    /// Port in which the bridge waits for Tron to connect to the actor.
+    pub port: u16,
 }
 
 impl Config {
@@ -26,12 +37,18 @@ impl Config {
     fn parse(text: &str) -> anyhow::Result<Self> {
         let config: Self = serde_norway::from_str(text)?;
         let mut unique = HashSet::new();
-        for actor in &config.legacy {
+        for actor in config.legacy.iter().chain(config.migrated.keys()) {
             if !is_valid_name(actor) {
                 bail!("{actor:?} is not a valid name for an actor");
             }
             if !unique.insert(actor) {
                 bail!("the actor {actor} is repeated");
+            }
+        }
+        let mut ports = HashSet::new();
+        for (name, actor) in &config.migrated {
+            if actor.port == 0 || !ports.insert(actor.port) {
+                bail!("the port of {name} is zero or repeated");
             }
         }
         Ok(config)
@@ -50,8 +67,10 @@ mod tests {
 
     #[test]
     fn parses_the_actors() {
-        let config = Config::parse("legacy: [tcc, mcp]").unwrap();
+        let config =
+            Config::parse("legacy: [tcc, mcp]\nmigrated:\n  cherno: { port: 19992 }").unwrap();
         assert_eq!(config.legacy, ["tcc", "mcp"]);
+        assert_eq!(config.migrated["cherno"].port, 19992);
         assert_eq!(Config::parse("{}").unwrap(), Config::default());
     }
 
@@ -63,6 +82,10 @@ mod tests {
             "legacy: ['']",
             "legacy: [2m]",
             "actors: [tcc]",
+            "{legacy: [tcc], migrated: {tcc: {port: 1}}}",
+            "migrated: {tcc: {port: 1}, mcp: {port: 1}}",
+            "migrated: {tcc: {port: 0}}",
+            "migrated: {tcc: {}}",
         ] {
             assert!(Config::parse(text).is_err(), "{text}");
         }

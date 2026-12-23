@@ -4,13 +4,16 @@
 //! number. The UUID is not enough to identify a command, because an actor can use the UUID
 //! of a command for the commands that it sends to other actors while running it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 
 use crate::hub::HubReply;
 
 /// Program to which the commands sent from the exchange belong in Tron.
 const PROGRAM: &str = "RMQ";
+
+/// Added to the name of the commander of the commands that come from Tron.
+pub const TRON_PREFIX: &str = "tron.";
 
 /// Numbers assigned to the commands. As in `boson`, the internal commands have their own
 /// range, so that clients of Tron can hide them.
@@ -35,16 +38,30 @@ impl Command {
     ///
     /// The name of the actor, that CLU adds to the end, is removed because in Tron the last
     /// name is the one of who sends the command.
-    fn tron_commander(&self) -> String {
+    ///
+    /// There are two cases in which the program is not added, so that the names do not change
+    /// when an actor is migrated: `<actor>.<actor>` for a command sent by a migrated actor,
+    /// and the original name if the actor sends it as part of a command from Tron.
+    fn tron_commander(&self, migrated: &HashSet<String>) -> String {
         let commander = self.commander_id.as_deref().unwrap_or_default();
         let commander = commander
             .strip_suffix(&self.actor)
             .and_then(|commander| commander.strip_suffix('.'))
             .unwrap_or(commander);
 
-        let mut name = PROGRAM.to_string();
+        if migrated.contains(commander) {
+            return format!("{commander}.{commander}");
+        }
+        let (program, commander) = match commander.strip_prefix(TRON_PREFIX) {
+            Some(commander) if commander.contains('.') => ("", commander),
+            _ => (PROGRAM, commander),
+        };
+
+        let mut name = program.to_string();
         for part in commander.split('.').filter(|part| !part.is_empty()) {
-            name.push('.');
+            if !name.is_empty() {
+                name.push('.');
+            }
             if part.starts_with(|c: char| c.is_ascii_digit()) {
                 name.push('_');
             }
@@ -54,8 +71,8 @@ impl Command {
                 },
             ));
         }
-        if name == PROGRAM {
-            name.push_str(".unknown");
+        if !name.contains('.') {
+            name = format!("{PROGRAM}.unknown");
         }
         name
     }
@@ -68,9 +85,18 @@ pub struct Commands {
     running: HashMap<u64, (Command, String)>,
     last: u64,
     last_internal: u64,
+    /// The actors that are in RabbitMQ.
+    migrated: HashSet<String>,
 }
 
 impl Commands {
+    pub fn new(migrated: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            migrated: migrated.into_iter().collect(),
+            ..Default::default()
+        }
+    }
+
     /// Adds a command. Returns its number and the line to send to Tron, or `None` if all the
     /// numbers are in use.
     pub fn start(&mut self, command: Command) -> Option<(u64, String)> {
@@ -87,7 +113,7 @@ impl Commands {
             .find(|number| !self.running.contains_key(number))?;
         *last = number;
 
-        let commander = command.tron_commander();
+        let commander = command.tron_commander(&self.migrated);
         let line = format!(
             "{commander} {number} {} {}",
             command.actor, command.command_string
@@ -168,8 +194,21 @@ mod tests {
             (Some("tcc"), "RMQ.tcc"),
             (Some(""), "RMQ.unknown"),
             (None, "RMQ.unknown"),
+            // Migrated actors.
+            (Some("cherno.tcc"), "cherno.cherno"),
+            (
+                Some("tron.APO.jose.cherno.tcc"),
+                "APO.jose.cherno",
+            ),
+            (Some("tron.hub.cherno.tcc"), "hub.cherno"),
+            (Some("tron.tcc"), "RMQ.tron"),
+            (Some("tron...tcc"), "RMQ.unknown"),
         ] {
-            assert_eq!(command(commander_id).tron_commander(), expected);
+            let migrated = HashSet::from(["cherno".to_string()]);
+            assert_eq!(
+                command(commander_id).tron_commander(&migrated),
+                expected
+            );
         }
     }
 

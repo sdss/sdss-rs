@@ -2210,6 +2210,7 @@ dependencies = [
  "serde_norway",
  "simplelog",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -1,107 +1,296 @@
 //! The bridge between Tron and RabbitMQ.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::{Pin, pin};
+use std::time::Duration;
 
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use tokio::sync::mpsc;
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 
-use crate::broker::{Broker, Settings, read_command};
+use crate::actors::{Actors, CommandKey, OutgoingCommand};
+use crate::broker::{Broker, Incoming, Settings, read_message};
 use crate::client::{self, Event};
 use crate::commands::{Command, Commands};
+use crate::config::Config;
 use crate::message::Message;
+use crate::server;
 
-/// Number of replies from Tron that can be waiting to be processed.
+/// Number of events from Tron that can be waiting to be processed.
 const MAX_QUEUED_EVENTS: usize = 1024;
 
-/// Runs the bridge until `shutdown` completes. It connects again if any of the two
-/// connections is lost.
+/// How often to check if the migrated actors that are running commands are connected.
+const CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Time that Tron has to connect to the migrated actors before asking it to do so. When Tron
+/// starts, it connects by itself.
+const NUBS_DELAY: Duration = Duration::from_secs(3);
+
+/// Time to send the last replies to Tron when the bridge stops.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Options of the bridge.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub config: Config,
+    pub tron_host: String,
+    pub tron_port: u16,
+    /// Address in which to wait for Tron to connect to the migrated actors.
+    pub listen_host: String,
+    pub rabbitmq_url: String,
+    pub exchange: String,
+}
+
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Runs the bridge until `shutdown` completes. It connects again if the connection to Tron or
+/// RabbitMQ is lost.
 ///
-/// It fails if RabbitMQ rejects the first connection.
-pub async fn run(
-    tron_host: String,
-    tron_port: u16,
-    settings: Settings,
-    shutdown: impl Future<Output = ()>,
-) -> anyhow::Result<()> {
+/// It fails if RabbitMQ rejects the first connection, or a port is in use.
+pub async fn run(options: Options, shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
+    let Options {
+        config,
+        tron_host,
+        tron_port,
+        listen_host,
+        rabbitmq_url,
+        exchange,
+    } = options;
+    let settings = Settings {
+        url: rabbitmq_url,
+        exchange,
+        actors: config.legacy,
+        replies: !config.migrated.is_empty(),
+    };
+
     let mut shutdown = pin!(shutdown);
-    let mut broker = tokio::select! {
-        result = Broker::connect(&settings, true) => Some(result?),
+    let broker = tokio::select! {
+        result = Broker::connect(&settings, true) => result?,
         () = &mut shutdown => return Ok(()),
     };
-    // Only used while the broker is not connected.
-    let reconnect = || -> Pin<Box<dyn Future<Output = anyhow::Result<Broker>> + Send + '_>> {
-        Box::pin(Broker::connect(&settings, false))
-    };
-    let mut connecting = reconnect();
+    let mut link = Link::new(&settings, broker);
 
+    // Tron can connect to the actors as soon as they are listening.
+    let (sender, mut actor_events) = mpsc::channel(MAX_QUEUED_EVENTS);
+    let mut tasks = Vec::new();
+    for (name, actor) in &config.migrated {
+        tasks.push(
+            server::listen(
+                name.clone(),
+                &listen_host,
+                actor.port,
+                sender.clone(),
+            )
+            .await?,
+        );
+    }
+    drop(sender);
     let (sender, mut events) = mpsc::channel(MAX_QUEUED_EVENTS);
-    let client = tokio::spawn(async move { client::run(&tron_host, tron_port, sender).await });
+    tasks.push(tokio::spawn(async move {
+        client::run(&tron_host, tron_port, sender).await;
+    }));
 
-    let mut state = State::default();
-    let mut n_lost = 0_u64;
+    let mut state = State::new(config.migrated.into_keys().collect());
+    let mut checks = interval(CHECK_INTERVAL);
+    checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut start_nubs_at = None;
     loop {
-        let messages = tokio::select! {
+        tokio::select! {
             () = &mut shutdown => break,
-            Some(event) = events.recv() => state.handle_event(event),
-            result = next_command(broker.as_mut()) => match result {
-                Ok(command) => command.map(|command| state.handle_command(command)).into_iter().flatten().collect(),
-                Err(error) => {
-                    log::warn!("The connection to RabbitMQ was lost: {error:#}.");
-                    broker = None;
-                    connecting = reconnect();
-                    continue;
-                }
-            },
-            result = &mut connecting, if broker.is_none() => {
-                broker = Some(result?);
-                if n_lost > 0 {
-                    log::warn!("{n_lost} replies were not published while disconnected.");
-                    n_lost = 0;
-                }
-                continue;
+            Some(event) = events.recv() => {
+                start_nubs_at = match event {
+                    Event::Connected(_) => Some(Instant::now() + NUBS_DELAY),
+                    Event::Disconnected => None,
+                    Event::Reply(_) => start_nubs_at,
+                };
+                let messages = state.handle_event(event);
+                link.publish(messages, &mut state.actors).await;
             }
-        };
-        for message in messages {
-            let Some(current) = &broker else {
-                n_lost += 1;
+            Some(event) = actor_events.recv() => {
+                if let Some(command) = state.actors.handle_event(event) {
+                    link.publish_command(command, &mut state.actors).await;
+                }
+            }
+            message = link.next(&mut state.actors) => match message? {
+                Incoming::Command(command) => {
+                    let messages = state.handle_command(command);
+                    link.publish(messages, &mut state.actors).await;
+                }
+                Incoming::Reply(reply) => state.actors.handle_reply(reply),
+            },
+            () = sleep_until(start_nubs_at.unwrap_or_else(Instant::now)),
+                if start_nubs_at.is_some() =>
+            {
+                start_nubs_at = None;
+                let messages = state.start_nubs();
+                link.publish(messages, &mut state.actors).await;
+            }
+            _ = checks.tick() => link.check(&state.actors),
+        }
+    }
+
+    for task in tasks {
+        task.abort();
+    }
+    link.close(state.fail_all(STOPPED)).await;
+    state.actors.fail_all(&interrupted(STOPPED));
+    // Close the connections and wait until the last lines are sent.
+    drop(state);
+    let closed = async { while actor_events.recv().await.is_some() {} };
+    let _ = timeout(CLOSE_TIMEOUT, closed).await;
+    Ok(())
+}
+
+const STOPPED: &str = "the bridge to Tron was stopped";
+
+/// Error for a command that was sent but whose result will not be known.
+fn interrupted(reason: &str) -> String {
+    format!("{reason}; the command may still be running")
+}
+
+/// The connection to RabbitMQ, which is established again if it is lost.
+struct Link<'a> {
+    settings: &'a Settings,
+    broker: Option<Broker>,
+    /// Only used while there is no connection.
+    connecting: BoxFuture<'a, anyhow::Result<Broker>>,
+    /// Commands published to the migrated actors that RabbitMQ has not confirmed.
+    confirms: FuturesUnordered<BoxFuture<'static, (CommandKey, anyhow::Result<bool>)>>,
+    /// Actors that are not connected and the last command when the check started.
+    check: Option<BoxFuture<'static, (anyhow::Result<HashSet<String>>, u64)>>,
+    n_lost: u64,
+}
+
+impl<'a> Link<'a> {
+    fn new(settings: &'a Settings, broker: Broker) -> Self {
+        Self {
+            settings,
+            broker: Some(broker),
+            connecting: Box::pin(std::future::pending()),
+            confirms: FuturesUnordered::new(),
+            check: None,
+            n_lost: 0,
+        }
+    }
+
+    fn disconnected(&mut self, error: &anyhow::Error, actors: &mut Actors) {
+        log::warn!("The connection to RabbitMQ was lost: {error:#}.");
+        self.broker = None;
+        self.connecting = Box::pin(Broker::connect(self.settings, false));
+        self.confirms.clear();
+        self.check = None;
+        actors.fail_all(&interrupted(
+            "the connection to RabbitMQ was lost",
+        ));
+    }
+
+    /// Waits for the next message. While waiting it processes everything else related to the
+    /// connection. It can be cancelled without losing messages.
+    async fn next(&mut self, actors: &mut Actors) -> anyhow::Result<Incoming> {
+        loop {
+            let Some(broker) = &mut self.broker else {
+                self.broker = Some(self.connecting.as_mut().await?);
+                if self.n_lost > 0 {
+                    log::warn!(
+                        "{} replies were not published while disconnected.",
+                        self.n_lost
+                    );
+                    self.n_lost = 0;
+                }
                 continue;
             };
-            if let Err(error) = current.publish(&message).await {
-                log::warn!("The connection to RabbitMQ was lost: {error:#}.");
-                n_lost += 1;
-                broker = None;
-                connecting = reconnect();
+            let check = async {
+                match &mut self.check {
+                    Some(check) => check.await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                delivery = broker.next() => match delivery {
+                    Ok(delivery) => {
+                        if let Some(message) = read_message(&delivery) {
+                            return Ok(message);
+                        }
+                        log::warn!(
+                            "Ignoring a message with the routing key {} that is not valid.",
+                            delivery.routing_key
+                        );
+                    }
+                    Err(error) => self.disconnected(&error, actors),
+                },
+                Some((key, result)) = self.confirms.next() => match result {
+                    Ok(true) => {}
+                    Ok(false) => actors.fail(&key, "the actor is not connected to RabbitMQ"),
+                    Err(error) => self.disconnected(&error, actors),
+                },
+                (missing, sequence) = check => {
+                    self.check = None;
+                    match missing {
+                        Ok(missing) => actors.fail_missing(&missing, sequence),
+                        Err(error) => log::warn!("Failed to check the actors: {error:#}."),
+                    }
+                }
             }
         }
     }
 
-    client.abort();
-    if let Some(broker) = broker {
-        for message in state.fail_all("the bridge to Tron was stopped") {
+    async fn publish(&mut self, messages: Vec<Message>, actors: &mut Actors) {
+        for message in messages {
+            let Some(broker) = &self.broker else {
+                self.n_lost += 1;
+                continue;
+            };
+            if let Err(error) = broker.publish(&message).await {
+                self.n_lost += 1;
+                self.disconnected(&error, actors);
+            }
+        }
+    }
+
+    async fn publish_command(&mut self, command: OutgoingCommand, actors: &mut Actors) {
+        log::info!(
+            "Command from {}: {} {}",
+            command.key.commander_id,
+            command.key.actor,
+            command.command_string
+        );
+        let Some(broker) = &self.broker else {
+            actors.fail(&command.key, "RabbitMQ is not connected");
+            return;
+        };
+        match broker.publish_command(&command).await {
+            Ok(confirm) => self.confirms.push(Box::pin(
+                async move { (command.key, confirm.await) },
+            )),
+            Err(error) => self.disconnected(&error, actors),
+        }
+    }
+
+    /// Starts checking if the actors that are running commands are connected. RabbitMQ does
+    /// not report it when they disconnect.
+    fn check(&mut self, actors: &Actors) {
+        let (running, sequence) = actors.running();
+        if let (Some(broker), None, false) = (&self.broker, &self.check, running.is_empty()) {
+            let missing = broker.find_missing(running);
+            self.check = Some(Box::pin(async move { (missing.await, sequence) }));
+        }
+    }
+
+    /// Publishes the last messages and closes the connection.
+    async fn close(self, messages: Vec<Message>) {
+        let Some(broker) = self.broker else {
+            return;
+        };
+        for message in messages {
             if let Err(error) = broker.publish(&message).await {
                 log::warn!("Failed to report a command as failed: {error:#}.");
-                return Ok(());
+                return;
             }
         }
         broker.close().await;
     }
-    Ok(())
-}
-
-/// Waits for the next message, which may not be a valid command.
-async fn next_command(broker: Option<&mut Broker>) -> anyhow::Result<Option<Command>> {
-    let Some(broker) = broker else {
-        return std::future::pending().await;
-    };
-    let delivery = broker.next().await?;
-    let command = read_command(&delivery);
-    if command.is_none() {
-        log::warn!(
-            "Ignoring a message to {} that is not a command.",
-            delivery.routing_key
-        );
-    }
-    Ok(command)
 }
 
 /// State of the bridge. Its methods return the messages to publish.
@@ -109,10 +298,21 @@ async fn next_command(broker: Option<&mut Broker>) -> anyhow::Result<Option<Comm
 struct State {
     /// Where to put the lines for Tron, if it is connected.
     tron: Option<mpsc::Sender<String>>,
+    /// Commands to the legacy actors.
     commands: Commands,
+    /// The migrated actors.
+    actors: Actors,
 }
 
 impl State {
+    fn new(migrated: Vec<String>) -> Self {
+        Self {
+            tron: None,
+            commands: Commands::new(migrated.clone()),
+            actors: Actors::new(migrated),
+        }
+    }
+
     fn handle_event(&mut self, event: Event) -> Vec<Message> {
         match event {
             Event::Connected(tron) => {
@@ -123,6 +323,8 @@ impl State {
                 self.tron = None;
                 self.fail_all("the connection to Tron was lost")
             }
+            // These come from RabbitMQ.
+            Event::Reply(reply) if self.actors.contains(&reply.actor) => Vec::new(),
             Event::Reply(reply) => {
                 // Tron does not finish the commands of an actor that disconnects.
                 let disconnected = reply
@@ -131,11 +333,10 @@ impl State {
                     .unwrap_or_default();
                 let command = self.commands.find(&reply);
                 let mut messages = vec![Message::new(reply, command)];
-                messages.extend(
-                    disconnected.into_iter().map(|command| {
-                        interrupted(command, "the actor was disconnected from Tron")
-                    }),
-                );
+                messages.extend(disconnected.into_iter().map(|command| {
+                    let error = interrupted("the actor was disconnected from Tron");
+                    Message::failure(command, &error)
+                }));
                 messages
             }
         }
@@ -143,7 +344,7 @@ impl State {
 
     /// Sends a command to Tron. If it is not possible, the command fails immediately, since
     /// it could be dangerous to run it later.
-    fn handle_command(&mut self, command: Command) -> Option<Message> {
+    fn handle_command(&mut self, command: Command) -> Vec<Message> {
         log::log!(
             if command.internal {
                 log::Level::Debug
@@ -158,7 +359,7 @@ impl State {
 
         let fail = |command, error: &str| {
             log::warn!("Command not sent: {error}.");
-            Some(Message::failure(command, error))
+            vec![Message::failure(command, error)]
         };
         if command.command_string.contains(['\r', '\n']) {
             return fail(command, "commands cannot have more than one line");
@@ -180,24 +381,33 @@ impl State {
             self.commands.remove(number);
             return fail(command, "the command could not be sent to Tron");
         }
-        None
+        Vec::new()
+    }
+
+    /// Asks Tron to connect to the migrated actors to which it is not connected. Tron does
+    /// not try to connect again by itself.
+    fn start_nubs(&mut self) -> Vec<Message> {
+        let actors = self.actors.without_connections().join(" ");
+        if actors.is_empty() {
+            return Vec::new();
+        }
+        log::info!("Asking Tron to connect to {actors}.");
+        self.handle_command(Command {
+            actor: "hub".to_string(),
+            command_string: format!("startNubs {actors}"),
+            command_id: None,
+            commander_id: Some("bridge.hub".to_string()),
+            internal: true,
+        })
     }
 
     fn fail_all(&mut self, reason: &str) -> Vec<Message> {
         self.commands
             .remove_all()
             .into_iter()
-            .map(|command| interrupted(command, reason))
+            .map(|command| Message::failure(command, &interrupted(reason)))
             .collect()
     }
-}
-
-/// Creates the message for a command that was sent but whose result will not be known.
-fn interrupted(command: Command, reason: &str) -> Message {
-    Message::failure(
-        command,
-        &format!("{reason}; the command may still be running"),
-    )
 }
 
 #[cfg(test)]
@@ -218,7 +428,7 @@ mod tests {
     }
 
     fn connected() -> (State, mpsc::Receiver<String>) {
-        let mut state = State::default();
+        let mut state = State::new(vec!["cherno".to_string()]);
         let (sender, lines) = mpsc::channel(1);
         assert!(state.handle_event(Event::Connected(sender)).is_empty());
         (state, lines)
@@ -228,7 +438,10 @@ mod tests {
         Event::Reply(HubReply::parse(line).unwrap())
     }
 
-    fn assert_failed(message: &Message, error: &str) {
+    fn assert_failed(messages: &[Message], error: &str) {
+        let [message] = messages else {
+            panic!("{messages:?}");
+        };
         assert_eq!(message.headers.message_code, 'f');
         assert_eq!(
             message.headers.command_id.as_deref(),
@@ -241,7 +454,7 @@ mod tests {
     #[test]
     fn replies_are_matched_to_the_commands() {
         let (mut state, mut lines) = connected();
-        assert_eq!(state.handle_command(command("axis status")), None);
+        assert!(state.handle_command(command("axis status")).is_empty());
         assert_eq!(
             lines.try_recv().unwrap(),
             "RMQ.boson 1 tcc axis status"
@@ -257,22 +470,28 @@ mod tests {
     #[test]
     fn commands_that_cannot_be_sent_fail() {
         let mut state = State::default();
-        let message = state.handle_command(command("status")).unwrap();
-        assert_failed(&message, "Tron is not connected");
+        assert_failed(
+            &state.handle_command(command("status")),
+            "Tron is not connected",
+        );
 
         let (mut state, mut lines) = connected();
-        let message = state
-            .handle_command(command("a\nx.y 1 hub restart!"))
-            .unwrap();
-        assert_failed(&message, "more than one line");
-        let message = state.handle_command(command("get_schema")).unwrap();
-        assert_failed(&message, "schema");
+        assert_failed(
+            &state.handle_command(command("a\nx.y 1 hub restart!")),
+            "more than one line",
+        );
+        assert_failed(
+            &state.handle_command(command("get_schema")),
+            "schema",
+        );
         assert!(lines.try_recv().is_err());
 
         // The channel has space for only one line.
-        assert_eq!(state.handle_command(command("status")), None);
-        let message = state.handle_command(command("status")).unwrap();
-        assert_failed(&message, "could not be sent");
+        assert!(state.handle_command(command("status")).is_empty());
+        assert_failed(
+            &state.handle_command(command("status")),
+            "could not be sent",
+        );
         assert_eq!(state.fail_all("").len(), 1);
     }
 
@@ -280,12 +499,14 @@ mod tests {
     fn running_commands_fail_if_tron_disconnects() {
         let (mut state, _lines) = connected();
         state.handle_command(command("status"));
-        let messages = state.handle_event(Event::Disconnected);
-        assert_eq!(messages.len(), 1);
-        assert_failed(&messages[0], "connection to Tron was lost");
-
-        let message = state.handle_command(command("status")).unwrap();
-        assert_failed(&message, "Tron is not connected");
+        assert_failed(
+            &state.handle_event(Event::Disconnected),
+            "connection to Tron was lost",
+        );
+        assert_failed(
+            &state.handle_command(command("status")),
+            "Tron is not connected",
+        );
     }
 
     #[test]
@@ -297,6 +518,35 @@ mod tests {
         let messages = state.handle_event(reply(r#".hub 0 hub i Actors="hub","keys""#));
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].headers.sender, "hub");
-        assert_failed(&messages[1], "disconnected from Tron");
+        assert_failed(&messages[1..], "disconnected from Tron");
+    }
+
+    #[test]
+    fn replies_from_migrated_actors_are_not_published() {
+        let (mut state, _lines) = connected();
+        for (line, n_messages) in [
+            (".cherno 0 cherno i a=1", 0),
+            ("APO.jose 3 cherno : a=1", 0),
+            // The values stored by Tron were requested by a client.
+            ("RMQ.boson 5 keys_cherno i a=1", 1),
+            (r#".hub 0 cmds d CmdDone=1,":""#, 1),
+        ] {
+            assert_eq!(
+                state.handle_event(reply(line)).len(),
+                n_messages,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn asks_tron_to_connect_to_the_migrated_actors() {
+        let (mut state, mut lines) = connected();
+        assert!(state.start_nubs().is_empty());
+        assert_eq!(
+            lines.try_recv().unwrap(),
+            "RMQ.bridge 60000 hub startNubs cherno"
+        );
+        assert!(State::default().start_nubs().is_empty());
     }
 }

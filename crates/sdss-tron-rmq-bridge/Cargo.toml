@@ -27,6 +27,7 @@ serde_json = { workspace = true }
 serde_norway = { workspace = true }
 simplelog = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+uuid = { workspace = true }
 
 [lints]
 workspace = true
