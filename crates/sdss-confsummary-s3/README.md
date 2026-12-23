@@ -35,6 +35,7 @@ sdss-confsummary-s3 watch --directory /data/staging/confsummary --bucket s3://<b
 - Every file named `confSummary*.parquet` is processed once it has not been modified for `--min-age` seconds (2 by default). Hidden files, like the temporary files that `jaeger` writes before renaming them into place, are ignored.
 - The observatory and the configuration ID are read from the `observatory` and `configuration_id` columns of the file. The file is uploaded to `<prefix>/summary_files/<observatory>/<NNN>XXX/<NNNN>XX/<file name>`, grouped by the thousands and hundreds of its configuration ID as in `sdsscore`. For example, `confSummaryF-12345.parquet` from APO goes to `summary_files/apo/012XXX/0123XX/confSummaryF-12345.parquet`. An existing object is overwritten.
 - The upload sends the MD5 and SHA-256 of the file, so S3 rejects it if the data is corrupted on the way. The object is then checked to have the size of the file and an ETag equal to its MD5, and only then the file is deleted. If the file was replaced while it was being uploaded (for example, because the configuration was written again), it is kept and uploaded again.
+- With `--local-copy`, each file is also copied to a local directory after the object in the bucket is checked and before the staged file is deleted. The copy has the same path as in the bucket, without the prefix (for example, `<local copy>/summary_files/apo/012XXX/0123XX/confSummaryF-12345.parquet`), and replaces any existing one. The directory is not created if it does not exist. This is meant as a fallback in case there are problems with the bucket, and it may be less complete than the bucket: a copy that fails, or that takes more than 30 seconds, is logged as an error but not retried, and the staged file is still deleted. Problems with the local directory, including that it does not exist, never keep the files from being moved to the bucket. Files that were already in the bucket are not copied.
 - A file that fails (it is not a valid `confSummary` file, the configuration ID in its name does not match the one in the file, or the upload fails) is kept, and tried again after the interval, doubling the wait after each failure up to 15 minutes. Errors are logged to standard error.
 - `SIGINT` or `SIGTERM` stop `watch` after the file being processed. A file interrupted before it is deleted is uploaded again on the next start.
 
@@ -45,6 +46,7 @@ The credentials only need permission to put and get objects in the bucket (`s3:P
 | `-d`, `--directory` | `SDSS_CONFSUMMARY_S3_WATCH_DIRECTORY` | Directory to watch. |
 | `--interval` | `SDSS_CONFSUMMARY_S3_WATCH_INTERVAL` | Seconds between polls of the directory. Defaults to 5. |
 | `--min-age` | `SDSS_CONFSUMMARY_S3_WATCH_MIN_AGE` | Seconds since a file was last modified before it is uploaded. Defaults to 2. |
+| `--local-copy` | `SDSS_CONFSUMMARY_S3_WATCH_LOCAL_COPY` | Existing local directory where each file is also copied after it is uploaded. By default no local copy is kept. |
 | `--once` | | Process the files in the directory once and exit, with an error if any failed. Useful to run it as a cron job instead of a daemon. |
 
 ### Running as a systemd service

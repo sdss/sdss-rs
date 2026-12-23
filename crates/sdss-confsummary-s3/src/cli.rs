@@ -95,7 +95,8 @@ pub struct S3Args {
 /// by the thousands and hundreds of its configuration ID as in `sdsscore`. The
 /// observatory and the configuration ID are read from the file. The file is deleted once
 /// the object in the bucket is confirmed to match it. Files that fail are kept and
-/// retried, waiting longer after each failure.
+/// retried, waiting longer after each failure. With `--local-copy`, each uploaded file is
+/// also copied to a local directory before it is deleted.
 #[derive(Debug, Args)]
 pub struct WatchArgs {
     /// Directory to watch.
@@ -125,6 +126,16 @@ pub struct WatchArgs {
         default_value_t = 2
     )]
     pub min_age: u64,
+
+    /// Existing local directory where each file is also copied after it is uploaded, with
+    /// the same path as in the bucket (without the prefix). A copy that fails is logged
+    /// but not retried, and never keeps the files from being moved to the bucket.
+    #[arg(
+        long,
+        env = "SDSS_CONFSUMMARY_S3_WATCH_LOCAL_COPY",
+        value_name = "PATH"
+    )]
+    pub local_copy: Option<PathBuf>,
 
     /// Process the files in the directory once and exit, with an error if any failed.
     #[arg(long)]
@@ -201,6 +212,8 @@ mod tests {
             "s3://bucket/prefix",
             "--endpoint-url",
             "https://s3.example.org",
+            "--local-copy",
+            "/data/copy",
             "--once",
             "--debug",
         ])
@@ -212,6 +225,7 @@ mod tests {
         assert_eq!(args.directory, PathBuf::from("/data/staging"));
         assert_eq!(args.s3.bucket.prefix, "prefix");
         assert!(args.s3.endpoint_url.is_some());
+        assert_eq!(args.local_copy, Some(PathBuf::from("/data/copy")));
         assert!(args.once);
         assert!(
             Cli::try_parse_from([

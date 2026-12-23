@@ -13,6 +13,7 @@ use anyhow::{Context, bail};
 use bytes::Bytes;
 
 use crate::interrupt;
+use crate::local_copy::LocalCopy;
 use crate::s3::Client;
 use crate::summary::{self, Summary};
 
@@ -61,18 +62,27 @@ pub struct Watchdog {
     directory: PathBuf,
     interval: Duration,
     min_age: Duration,
+    /// Where the uploaded files are also copied.
+    local_copy: Option<LocalCopy>,
     retries: HashMap<PathBuf, Retry>,
     /// Whether listing the directory failed in the last poll, to log it only once.
     listing_failed: bool,
 }
 
 impl Watchdog {
-    pub fn new(client: Client, directory: PathBuf, interval: Duration, min_age: Duration) -> Self {
+    pub fn new(
+        client: Client,
+        directory: PathBuf,
+        interval: Duration,
+        min_age: Duration,
+        local_copy: Option<LocalCopy>,
+    ) -> Self {
         Self {
             client,
             directory,
             interval,
             min_age,
+            local_copy,
             retries: HashMap::new(),
             listing_failed: false,
         }
@@ -169,8 +179,9 @@ impl Watchdog {
         failed
     }
 
-    /// Uploads a file, checks that the object in the bucket matches it, and deletes it.
-    fn process(&self, path: &Path, fingerprint: Fingerprint) -> anyhow::Result<Outcome> {
+    /// Uploads a file, checks that the object in the bucket matches it, copies it to the
+    /// local copy directory, if any, and deletes it.
+    fn process(&mut self, path: &Path, fingerprint: Fingerprint) -> anyhow::Result<Outcome> {
         let file_name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -194,9 +205,26 @@ impl Watchdog {
                 summary.configuration_id
             );
         }
-        let key = self.client.bucket().key(&summary.path(file_name));
+        let relative = summary.path(file_name);
+        let key = self.client.bucket().key(&relative);
         let url = self.client.upload(&key, &data)?;
         log::info!("{}: uploaded to {url}.", path.display());
+
+        // The local copy is best effort: the file is already safe in the bucket, so a
+        // failure must not keep it in the staging directory and upload it again.
+        if let Some(local_copy) = &mut self.local_copy {
+            match local_copy.copy(&relative, data) {
+                Ok(copy) => log::info!(
+                    "{}: copied to {}.",
+                    path.display(),
+                    copy.display()
+                ),
+                Err(err) => log::error!(
+                    "{}: failed to make the local copy: {err:#}. It will not be retried.",
+                    path.display()
+                ),
+            }
+        }
 
         // Only delete the file if it is the one that was uploaded: jaeger replaces the
         // staged file if the configuration is written again.

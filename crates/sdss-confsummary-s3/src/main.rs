@@ -4,6 +4,7 @@
 mod check;
 mod cli;
 mod interrupt;
+mod local_copy;
 mod s3;
 mod summary;
 mod sync;
@@ -16,6 +17,7 @@ use clap::Parser;
 use simplelog::{ColorChoice, ConfigBuilder, LevelFilter, TermLogger, TerminalMode};
 
 use crate::cli::{Cli, Command, S3Args, SyncArgs, WatchArgs};
+use crate::local_copy::LocalCopy;
 use crate::s3::{Client, Credentials, Endpoint};
 use crate::watch::Watchdog;
 
@@ -77,12 +79,25 @@ fn watch(args: WatchArgs) -> anyhow::Result<()> {
         args.directory.display(),
         args.s3.bucket
     );
+    let local_copy = args.local_copy.map(|directory| {
+        log::info!(
+            "Keeping a local copy of the files in {}.",
+            directory.display()
+        );
+        let mut local_copy = LocalCopy::new(directory);
+        // Not fatal: the files must be moved to the bucket even if they can't be copied.
+        if let Err(err) = local_copy.check() {
+            log::error!("The local copies will fail until this is fixed: {err:#}.");
+        }
+        local_copy
+    });
 
     let mut watchdog = Watchdog::new(
         client,
         args.directory,
         Duration::from_secs(args.interval),
         Duration::from_secs(args.min_age),
+        local_copy,
     );
     if args.once {
         let failed = watchdog.poll();

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Output;
 use std::sync::Arc;
 
-use common::{command, mock_s3, temp_dir};
+use common::{command, list_files, mock_s3, temp_dir};
 use parquet::basic::Compression;
 use parquet::data_type::{ByteArray, ByteArrayType, Int32Type};
 use parquet::file::properties::WriterProperties;
@@ -59,7 +59,15 @@ fn write_summary(path: &Path, observatory: &str, configuration_id: i32) {
 }
 
 fn run(directory: &Path, endpoint: &str) -> Output {
-    command()
+    run_with(directory, endpoint, None)
+}
+
+fn run_with(directory: &Path, endpoint: &str, local_copy: Option<&Path>) -> Output {
+    let mut command = command();
+    if let Some(local_copy) = local_copy {
+        command.env("SDSS_CONFSUMMARY_S3_WATCH_LOCAL_COPY", local_copy);
+    }
+    command
         .arg("watch")
         .args(["--bucket", "s3://test-bucket/sdsscore/", "--path-style"])
         .args(["--min-age", "0", "--once", "--timeout", "10"])
@@ -171,5 +179,95 @@ fn keeps_files_if_upload_fails() {
     assert!(!output.status.success());
     assert!(stderr.contains("upload failed"), "{stderr}");
     assert!(dir.join("confSummary-5.parquet").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn keeps_local_copy() {
+    let (endpoint, objects) = mock_s3();
+    let dir = temp_dir("local-copy-staging");
+    let copies = temp_dir("local-copy");
+    let staged = dir.join("confSummary-12345.parquet");
+    let relative = "summary_files/apo/012XXX/0123XX/confSummary-12345.parquet";
+    write_summary(&staged, "APO", 12345);
+    let data = std::fs::read(&staged).unwrap();
+    // An existing copy is replaced.
+    std::fs::create_dir_all(copies.join(relative).parent().unwrap()).unwrap();
+    std::fs::write(copies.join(relative), b"old").unwrap();
+
+    let output = run_with(&dir, &endpoint, Some(&copies));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!staged.exists());
+    // No temporary files are left.
+    assert_eq!(list_files(&copies), [relative]);
+    assert_eq!(
+        std::fs::read(copies.join(relative)).unwrap(),
+        data
+    );
+    assert_eq!(
+        objects.lock().unwrap()[&format!("test-bucket/sdsscore/{relative}")].data,
+        data
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&copies).unwrap();
+}
+
+#[test]
+fn local_copy_failure_does_not_block() {
+    let (endpoint, objects) = mock_s3();
+    let dir = temp_dir("local-copy-fails-staging");
+    let copies = temp_dir("local-copy-fails");
+    let staged = dir.join("confSummary-4.parquet");
+    write_summary(&staged, "APO", 4);
+    // A file where the copy needs a directory.
+    std::fs::write(copies.join("summary_files"), b"").unwrap();
+
+    let output = run_with(&dir, &endpoint, Some(&copies));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("failed to make the local copy"),
+        "{stderr}"
+    );
+    assert_eq!(objects.lock().unwrap().len(), 1);
+    assert!(!staged.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&copies).unwrap();
+}
+
+#[test]
+fn no_local_copy_if_upload_fails() {
+    let endpoint = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
+    let dir = temp_dir("local-copy-unreachable-staging");
+    let copies = temp_dir("local-copy-unreachable");
+    let staged = dir.join("confSummary-5.parquet");
+    write_summary(&staged, "LCO", 5);
+
+    assert!(!run_with(&dir, &endpoint, Some(&copies)).status.success());
+    assert!(staged.exists());
+    assert!(list_files(&copies).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&copies).unwrap();
+}
+
+#[test]
+fn missing_local_copy_directory_does_not_block() {
+    let (endpoint, objects) = mock_s3();
+    let dir = temp_dir("local-copy-missing");
+    let staged = dir.join("confSummary-6.parquet");
+    write_summary(&staged, "LCO", 6);
+
+    let output = run_with(&dir, &endpoint, Some(&dir.join("missing")));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("is not a directory"), "{stderr}");
+    assert_eq!(objects.lock().unwrap().len(), 1);
+    assert!(!staged.exists());
+    // It is not created.
+    assert!(!dir.join("missing").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }

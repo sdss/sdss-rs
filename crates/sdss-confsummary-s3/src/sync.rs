@@ -137,6 +137,16 @@ fn is_up_to_date(path: &Path, object: &Object) -> bool {
 /// and ETag of the listing, sets its modification time to that of the object, and moves
 /// it to `path`.
 fn download(client: &Client, object: &Object, path: &Path) -> anyhow::Result<()> {
+    write_atomic(path, |temp| download_to(client, object, temp))
+}
+
+/// Creates or replaces `path` atomically: `write` writes a hidden temporary file next to
+/// it, which is then moved into place, or deleted if anything fails. The parent
+/// directories are created as needed.
+pub fn write_atomic(
+    path: &Path,
+    write: impl FnOnce(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
         bail!("invalid path {}", path.display());
     };
@@ -147,7 +157,7 @@ fn download(client: &Client, object: &Object, path: &Path) -> anyhow::Result<()>
     temp_name.push(".part");
     let temp = parent.join(temp_name);
 
-    let result = download_to(client, object, &temp).and_then(|()| {
+    let result = write(&temp).and_then(|()| {
         std::fs::rename(&temp, path)
             .with_context(|| format!("failed to move the file to {}", path.display()))
     });
