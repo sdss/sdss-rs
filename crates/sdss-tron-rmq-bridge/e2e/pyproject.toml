@@ -1,0 +1,24 @@
+[project]
+name = "sdss-tron-rmq-bridge-e2e"
+version = "0.0.0"
+description = "End-to-end tests of sdss-tron-rmq-bridge"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "pytest>=8",
+    "pytest-asyncio>=1",
+    "sdss-actorkeys",
+    "sdss-clu>=2.6.1",
+    "sdss-tron",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+sdss-actorkeys = { git = "https://github.com/sdss/actorkeys" }
+sdss-tron = { git = "https://github.com/sdss/tron" }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
