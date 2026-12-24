@@ -36,6 +36,10 @@ const MAX_RAW: usize = 32 * 1024;
 /// AMQP code of the error returned if an exclusive queue is in use by another connection.
 const RESOURCE_LOCKED: u16 = 405;
 
+/// Time in seconds between the messages that check the connection, if it is not in the URL. The
+/// connection is closed after two without a response. The default of RabbitMQ is 60.
+const HEARTBEAT: u16 = 10;
+
 /// AMQP code of the error returned if a queue does not exist.
 const NOT_FOUND: u16 = 404;
 
@@ -74,11 +78,13 @@ impl Broker {
     /// credentials are not valid or there is another actor with the same name.
     pub async fn connect(settings: &Settings, strict: bool) -> anyhow::Result<Self> {
         // The password can be in the URL, so it is not included in the messages.
-        if let Err(error) = settings.url.parse::<AMQPUri>() {
-            bail!("the URL of RabbitMQ is not valid: {error}");
-        }
+        let mut uri = match settings.url.parse::<AMQPUri>() {
+            Ok(uri) => uri,
+            Err(error) => bail!("the URL of RabbitMQ is not valid: {error}"),
+        };
+        uri.query.heartbeat.get_or_insert(HEARTBEAT);
         loop {
-            let error = match timeout(CONNECT_TIMEOUT, Self::try_connect(settings)).await {
+            let error = match timeout(CONNECT_TIMEOUT, Self::try_connect(settings, &uri)).await {
                 Ok(Ok(broker)) => {
                     log::info!(
                         "Connected to RabbitMQ (exchange {}).",
@@ -104,9 +110,9 @@ impl Broker {
         }
     }
 
-    async fn try_connect(settings: &Settings) -> anyhow::Result<Self> {
-        let connection = Connection::connect(
-            &settings.url,
+    async fn try_connect(settings: &Settings, uri: &AMQPUri) -> anyhow::Result<Self> {
+        let connection = Connection::connect_uri(
+            uri.clone(),
             ConnectionProperties::default().with_connection_name(env!("CARGO_PKG_NAME").into()),
         )
         .await?;

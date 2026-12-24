@@ -10,13 +10,14 @@ use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
 use crate::hub::HubReply;
+use crate::keepalive;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Wait before connecting again, which is doubled after each failure. Tron stops for one
 /// second each time that a client connects, so this should not be too short.
 const MIN_DELAY: Duration = Duration::from_secs(5);
-const MAX_DELAY: Duration = Duration::from_secs(60);
+const MAX_DELAY: Duration = Duration::from_secs(20);
 
 /// Number of lines that can be waiting to be sent to Tron.
 const MAX_QUEUED_LINES: usize = 256;
@@ -63,7 +64,11 @@ async fn connect(host: &str, port: u16) -> anyhow::Result<TcpStream> {
     timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
         .await
         .context("timed out")
-        .and_then(|result| Ok(result?))
+        .and_then(|result| {
+            let stream = result?;
+            keepalive::enable(&stream)?;
+            Ok(stream)
+        })
         .with_context(|| format!("failed to connect to Tron at {host}:{port}"))
 }
 

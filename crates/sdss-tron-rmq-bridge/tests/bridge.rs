@@ -16,11 +16,14 @@ use sdss_tron_rmq_bridge::config::{Config, MigratedActor};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Only one bridge can use a RabbitMQ server, so the tests run one after the other.
+static LOCK: Mutex<()> = Mutex::const_new(());
 
 /// Options with an exchange and a legacy actor that are not used by other tests.
 fn options(test: &str) -> Option<Options> {
@@ -178,7 +181,27 @@ impl Client {
             .unwrap();
     }
 
+    /// Waits for a reply that is not the status of the bridge.
     async fn reply(&mut self) -> Reply {
+        loop {
+            let reply = self.any_reply().await;
+            if reply.header("sender").as_deref() != Some("tron") {
+                return reply;
+            }
+        }
+    }
+
+    /// Waits for the status of the bridge.
+    async fn status(&mut self) -> Value {
+        loop {
+            let reply = self.any_reply().await;
+            if reply.header("sender").as_deref() == Some("tron") {
+                return reply.body();
+            }
+        }
+    }
+
+    async fn any_reply(&mut self) -> Reply {
         let delivery = timeout(TIMEOUT, self.replies.next())
             .await
             .expect("no reply")
@@ -203,9 +226,20 @@ impl Reply {
     }
 }
 
+/// Waits for the connection of the bridge, which asks for the actors.
 async fn accept(tron: &TcpListener) -> BufReader<TcpStream> {
     let (stream, _) = timeout(TIMEOUT, tron.accept()).await.unwrap().unwrap();
-    BufReader::new(stream)
+    let mut stream = BufReader::new(stream);
+    let line = read_line(&mut stream).await;
+    assert!(line.starts_with("RMQ.bridge 6000"), "{line}");
+    assert!(
+        line.ends_with(
+            " hub actors
+"
+        ),
+        "{line}"
+    );
+    stream
 }
 
 async fn read_line(stream: &mut BufReader<TcpStream>) -> String {
@@ -219,6 +253,7 @@ async fn read_line(stream: &mut BufReader<TcpStream>) -> String {
 
 #[tokio::test]
 async fn joins_tron_and_the_exchange() {
+    let _lock = LOCK.lock().await;
     let Some(options) = options("joins") else {
         return;
     };
@@ -294,6 +329,7 @@ async fn joins_tron_and_the_exchange() {
 
 #[tokio::test]
 async fn running_commands_fail_when_the_bridge_stops() {
+    let _lock = LOCK.lock().await;
     let Some(options) = options("stops") else {
         return;
     };
@@ -318,6 +354,7 @@ async fn running_commands_fail_when_the_bridge_stops() {
 
 #[tokio::test]
 async fn fails_if_the_actor_is_already_in_the_exchange() {
+    let _lock = LOCK.lock().await;
     let Some(options) = options("twice") else {
         return;
     };
@@ -454,6 +491,7 @@ async fn migrate(options: &mut Options) -> (String, u16) {
 
 #[tokio::test]
 async fn tron_can_use_a_migrated_actor() {
+    let _lock = LOCK.lock().await;
     let Some(mut options) = options("migrated") else {
         return;
     };
@@ -466,7 +504,7 @@ async fn tron_can_use_a_migrated_actor() {
     // Tron did not connect to the actor, so it is asked to do it.
     assert_eq!(
         read_line(&mut hub).await,
-        format!("RMQ.bridge 60000 hub startNubs {name}\n")
+        format!("RMQ.bridge 60001 hub startNubs {name}\n")
     );
     let mut stream = connect_to_actor(port).await;
     assert_eq!(
@@ -573,6 +611,7 @@ async fn tron_can_use_a_migrated_actor() {
 
 #[tokio::test]
 async fn sends_the_schema_and_the_values_of_an_actor() {
+    let _lock = LOCK.lock().await;
     let Some(mut options) = options("schemas") else {
         return;
     };
@@ -601,14 +640,61 @@ async fn sends_the_schema_and_the_values_of_an_actor() {
 
     assert_eq!(
         read_line(&mut stream).await,
-        format!("RMQ.bridge 60000 keys getFor={actor}\n")
+        format!("RMQ.bridge 60001 keys getFor={actor}\n")
     );
     stream
-        .write_all(format!("RMQ.bridge 60000 keys_{actor} i AxePos=1,2; text=a\n").as_bytes())
+        .write_all(format!("RMQ.bridge 60001 keys_{actor} i AxePos=1,2; text=a\n").as_bytes())
         .await
         .unwrap();
     let reply = client.reply().await;
     assert_eq!(reply.header("sender"), Some(actor));
     assert_eq!(reply.body(), json!({"AxePos": [1, 2]}));
     bridge.stop().await;
+}
+
+#[tokio::test]
+async fn publishes_its_status() {
+    let _lock = LOCK.lock().await;
+    let Some(options) = options("status") else {
+        return;
+    };
+    let actor = options.config.legacy[0].clone();
+    let mut client = Client::connect(&options).await;
+    let tron = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bridge = Bridge::start(tron.local_addr().unwrap().port(), options);
+    let disconnected = json!({"connected": false, "unavailable": [actor]});
+    assert_eq!(client.status().await, disconnected);
+
+    let mut stream = accept(&tron).await;
+    assert_eq!(
+        client.status().await,
+        json!({"connected": true, "unavailable": []})
+    );
+    for (actors, unavailable) in [
+        (json!(["hub"]), json!([actor])),
+        (json!(["hub", actor]), json!([])),
+    ] {
+        let names: Vec<_> = actors
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(Value::to_string)
+            .collect();
+        stream
+            .write_all(format!(".hub 0 hub i Actors={}\n", names.join(",")).as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(
+            client.status().await,
+            json!({"connected": true, "actors": actors, "unavailable": unavailable})
+        );
+    }
+
+    drop(stream);
+    assert_eq!(client.status().await, disconnected);
+    // It connects again.
+    let _stream = accept(&tron).await;
+    assert_eq!(client.status().await["connected"], json!(true));
+    bridge.stop().await;
+    assert_eq!(client.status().await, disconnected);
 }

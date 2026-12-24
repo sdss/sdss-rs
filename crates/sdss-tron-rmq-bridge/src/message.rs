@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::commands::Command;
 use crate::hub::HubReply;
 use crate::keywords::Keywords;
+use crate::status;
 
 const BROADCAST: &str = "reply.broadcast";
 
@@ -85,20 +86,35 @@ impl Message {
         }
     }
 
+    /// Creates a message from the bridge for all the clients.
+    pub fn broadcast(code: char, body: Keywords) -> Self {
+        Self {
+            routing_key: BROADCAST.to_string(),
+            headers: Headers {
+                message_code: code,
+                commander_id: None,
+                command_id: None,
+                sender: status::ACTOR.to_string(),
+                internal: false,
+                tron: None,
+            },
+            body,
+        }
+    }
+
     /// Creates the message that tells the commander that a command failed, on behalf of the
     /// actor.
     pub fn failure(command: Command, error: &str) -> Self {
-        Self::finish(command, 'f', "error", error)
+        Self::finish(command, 'f', text("error", error))
     }
 
     /// Creates the message that finishes a `get_schema` command, on behalf of the actor.
     pub fn schema(command: Command, schema: &str) -> Self {
-        Self::finish(command, ':', "schema", schema)
+        Self::finish(command, ':', text("schema", schema))
     }
 
-    fn finish(command: Command, code: char, keyword: &str, value: &str) -> Self {
-        let mut body = Keywords::default();
-        body.insert(keyword, Value::String(value.to_string()));
+    /// Creates the message that finishes a command, on behalf of the actor.
+    pub fn finish(command: Command, code: char, body: Keywords) -> Self {
         Self {
             routing_key: routing_key(command.commander_id.as_deref()),
             headers: Headers {
@@ -112,6 +128,13 @@ impl Message {
             body,
         }
     }
+}
+
+/// Creates a keyword with a string.
+pub fn text(keyword: &str, value: &str) -> Keywords {
+    let mut keywords = Keywords::default();
+    keywords.insert(keyword, Value::String(value.to_string()));
+    keywords
 }
 
 fn routing_key(commander_id: Option<&str>) -> String {

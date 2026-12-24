@@ -69,6 +69,11 @@ impl Schemas {
         Ok(())
     }
 
+    /// The actors that have a schema.
+    pub fn actors(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
     /// The schema of an actor, as JSON.
     pub fn get(&self, actor: &str) -> Option<&str> {
         self.0.get(actor).map(|schema| schema.text.as_str())
