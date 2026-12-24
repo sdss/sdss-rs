@@ -45,7 +45,26 @@ CLU clients and actors can then command the legacy actors as any other one, for 
 - The bridge uses the same queues as the actors (`<actor>_commands`), so it does not start if one of them is already connected to RabbitMQ.
 - `get_schema`, which CLU uses to load the model of an actor, is answered by the bridge. See [Models](#models).
 
-If the connection to Tron or RabbitMQ is lost, the bridge connects again. The replies received while RabbitMQ is not available are not published.
+### Status
+
+The bridge is also an actor in RabbitMQ, called `tron`, which reports if the connection to Tron works:
+
+| Keyword | Description |
+| --- | --- |
+| `connected` | Whether the bridge is connected to Tron. |
+| `actors` | List of actors connected to Tron. Not included if it is not known, such as when Tron is not connected. |
+| `unavailable` | List of actors in the configuration file that are not connected to Tron. |
+
+They are published when any of them changes and when the bridge connects to RabbitMQ, with the code `w` if Tron is not connected. The commands are `status`, `ping`, `version` and `get_schema`.
+
+When `connected` is false, the last values of the keywords of the legacy actors may not be current. If the bridge stops normally it reports that it is not connected, but it cannot do it if it crashes. In that case the commands to `tron` fail immediately, so clients can use `tron ping` to check it.
+
+### Reconnection
+
+- If the connection to Tron or RabbitMQ is lost, the bridge connects again. It takes up to 20 seconds after Tron is available, and 5 for RabbitMQ.
+- If the other host stops responding without closing the connection, it is considered lost in about 25 seconds. For RabbitMQ, the time can be changed by adding `?heartbeat=<seconds>` to the URL (10 by default; the connection is closed after two).
+- The replies received while RabbitMQ is not available are not published. Ten seconds after connecting again to Tron or RabbitMQ, the bridge publishes the current values of the keywords of the actors that have a [schema](#models).
+- Only one bridge can be connected to each virtual host of RabbitMQ.
 
 ### Migrating an actor
 
@@ -58,7 +77,7 @@ The bridge waits for Tron in one port for each migrated actor, and behaves as a 
 
 Other actors and clients do not need changes. To go back, undo the steps and run `hub startNubs <actor>` in Tron.
 
-- Tron does not connect to an actor by itself after it starts, so each time that the bridge connects to Tron it runs `hub startNubs` for the migrated actors that Tron has not connected to in three seconds.
+- Tron does not connect to an actor by itself after it starts, so each time that the bridge connects to Tron it runs `hub startNubs` for the migrated actors that Tron has not connected to in three seconds. It logs a warning if Tron still does not connect to them.
 - The commands from Tron have the `commander_id` `tron.<commander>.<actor>`.
 - They fail immediately if the actor or the bridge are not connected to RabbitMQ. The ones running fail if the actor disconnects (it can take a few seconds), the connection to RabbitMQ is lost, or the bridge is stopped.
 - Tron receives all the replies of the actor, except the internal ones that are not to its own commands. The replies to commands sent from RabbitMQ are not associated with a command in Tron.

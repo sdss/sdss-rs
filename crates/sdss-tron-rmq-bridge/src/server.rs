@@ -12,6 +12,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::keepalive;
+
 /// Number of lines that can be waiting to be sent to a connection.
 const MAX_QUEUED_LINES: usize = 1024;
 
@@ -148,6 +150,7 @@ impl Connection {
     }
 
     async fn exchange(&self, stream: TcpStream) -> io::Result<()> {
+        keepalive::enable(&stream)?;
         let (reader, mut writer) = stream.into_split();
         // Tron waits for a reply to know the number of the connection.
         let greeting = format!("{0} 0 i yourUserID={0}\n", self.user);

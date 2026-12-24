@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::Deserialize;
 
+use crate::status;
+
 /// Contents of the configuration file.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +52,9 @@ impl Config {
             if !is_valid_name(actor) {
                 bail!("{actor:?} is not a valid name for an actor");
             }
+            if actor == status::ACTOR {
+                bail!("the name {actor} is reserved for the bridge");
+            }
             if !unique.insert(actor) {
                 bail!("the actor {actor} is repeated");
             }
@@ -93,6 +98,7 @@ mod tests {
             "legacy: ['']",
             "legacy: [2m]",
             "actors: [tcc]",
+            "legacy: [tron]",
             "{legacy: [tcc], migrated: {tcc: {port: 1}}}",
             "migrated: {tcc: {port: 1}, mcp: {port: 1}}",
             "migrated: {tcc: {port: 0}}",

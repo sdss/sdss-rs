@@ -2209,6 +2209,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "simplelog",
+ "socket2",
  "tokio",
  "uuid",
 ]
