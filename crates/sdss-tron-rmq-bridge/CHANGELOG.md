@@ -6,3 +6,4 @@
 
 - [#8](https://github.com/sdss/sdss-rs/pull/8): Initial version. The `run` command publishes to RabbitMQ the replies of the actors connected to Tron, and sends to Tron the commands received from RabbitMQ. The `listen` command shows the messages that would be published.
 - [#9](https://github.com/sdss/sdss-rs/pull/9): Add the `migrated` section to the configuration file and the `--listen-host` option, to make the actors connected to RabbitMQ available in Tron.
+- [#10](https://github.com/sdss/sdss-rs/pull/10): Answer `get_schema` for the legacy actors with the JSON schemas in the directory `schemas` of the configuration file, and publish the current values of their keywords afterwards. Add the script `export_schemas.py` to create the schemas from `actorkeys`.
