@@ -151,3 +151,16 @@ The integration tests need a RabbitMQ server, and are skipped if its URL is not 
 docker run -d --rm --name rabbitmq -p 127.0.0.1:5672:5672 rabbitmq:4-alpine
 SDSS_TRON_RMQ_BRIDGE_TEST_RABBITMQ_URL=amqp://guest:guest@127.0.0.1:5672/%2f cargo test -p sdss-tron-rmq-bridge
 ```
+
+The end-to-end tests in [`e2e`](e2e) use the actual Tron, CLU actors and RabbitMQ. They include chains of commands between legacy and migrated actors, and restarts of each program. They need [`uv`](https://docs.astral.sh/uv/) and Docker, and use free ports of the local computer:
+
+```console
+cd e2e
+uv run pytest
+```
+
+By default they use the versions in `uv.lock`; run `uv lock --upgrade` to update them. To test another version of CLU, for example the one in development:
+
+```console
+uv run --with "sdss-clu @ git+https://github.com/sdss/clu" pytest
+```

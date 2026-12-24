@@ -1,0 +1,49 @@
+name: End-to-end tests
+
+on:
+  push:
+    branches:
+      - main
+    paths: &paths
+      - crates/sdss-tron-rmq-bridge/**
+      - Cargo.lock
+      - .github/workflows/e2e.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  sdss-tron-rmq-bridge:
+    name: sdss-tron-rmq-bridge (CLU ${{ matrix.clu }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - clu: release
+            options: ""
+          - clu: main
+            options: --with "sdss-clu @ git+https://github.com/sdss/clu"
+    env:
+      # Overrides `target-cpu=native` from .cargo/config.toml.
+      RUSTFLAGS: ""
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Run tests
+        working-directory: crates/sdss-tron-rmq-bridge/e2e
+        run: uv run --locked ${{ matrix.options }} pytest -v
