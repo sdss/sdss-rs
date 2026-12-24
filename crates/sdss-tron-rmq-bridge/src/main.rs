@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Write};
 
 use anyhow::Context;
 use clap::Parser;
-use sdss_tron_rmq_bridge::broker::Settings;
+use sdss_tron_rmq_bridge::bridge::Options;
 use sdss_tron_rmq_bridge::client::Event;
 use sdss_tron_rmq_bridge::config::Config;
 use sdss_tron_rmq_bridge::message::Message;
@@ -66,26 +66,27 @@ async fn run(args: RunArgs, shutdown: impl Future<Output = ()>) -> anyhow::Resul
         "Starting sdss-tron-rmq-bridge v{}",
         env!("CARGO_PKG_VERSION")
     );
-    if config.legacy.is_empty() {
-        log::warn!("There are no legacy actors, so no commands will be sent to Tron.");
-    } else {
-        log::info!(
-            "Receiving commands for {}.",
-            config.legacy.join(", ")
-        );
-    }
-    let settings = Settings {
-        url: args.rabbitmq_url,
-        exchange: args.exchange,
-        actors: config.legacy,
+    let join = |names: Vec<&str>| {
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        }
     };
-    bridge::run(
-        args.tron.tron_host,
-        args.tron.tron_port,
-        settings,
-        shutdown,
-    )
-    .await
+    log::info!(
+        "Legacy actors: {}. Migrated actors: {}.",
+        join(config.legacy.iter().map(String::as_str).collect()),
+        join(config.migrated.keys().map(String::as_str).collect())
+    );
+    let options = Options {
+        config,
+        tron_host: args.tron.tron_host,
+        tron_port: args.tron.tron_port,
+        listen_host: args.listen_host,
+        rabbitmq_url: args.rabbitmq_url,
+        exchange: args.exchange,
+    };
+    bridge::run(options, shutdown).await
 }
 
 /// Writes the messages to the standard output.

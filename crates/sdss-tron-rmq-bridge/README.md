@@ -2,16 +2,18 @@
 
 Bridge between the [Tron](https://github.com/sdss/tron) hub and a RabbitMQ exchange with [CLU](https://clu.readthedocs.io) actors, so that actors can be migrated from one to the other in any order.
 
-It is in development. It publishes to RabbitMQ the replies of the actors connected to Tron, and sends to Tron the commands for them. Actors that are only in RabbitMQ are not available in Tron yet.
+It is in development. The actors connected to Tron (*legacy*) are available in RabbitMQ, and those connected to RabbitMQ (*migrated*) are available in Tron. An actor can command any other without knowing where it is connected.
 
 If Tron is not needed at all, [`clu-middleware-tron`](https://github.com/sdss/clu-middleware-tron) connects one legacy actor directly to RabbitMQ. Do not use both for the same actor, since its replies would be duplicated.
 
 ## Usage
 
-Create a YAML file with the actors that can be commanded from RabbitMQ:
+Create a YAML file with the actors that can be commanded from RabbitMQ, and the migrated actors with the port in which Tron connects to each one:
 
 ```yaml
 legacy: [tcc, mcp, boss, keys]
+migrated:
+  cherno: { port: 19992 }
 ```
 
 and run the bridge with
@@ -20,29 +22,48 @@ and run the bridge with
 sdss-tron-rmq-bridge run --config bridge.yaml --tron-host localhost
 ```
 
-CLU clients and actors can then command the legacy actors as any other one, for example with `client.send_command("tcc", "axis status")`. The replies of all the actors are published, even if they are not in the file. Include `keys` to get the last values of the keywords of an actor with `keys getFor=<actor> <keyword> ...`, and `hub` for the commands of Tron itself.
+CLU clients and actors can then command the legacy actors as any other one, for example with `client.send_command("tcc", "axis status")`. The replies of all the actors are published, even if they are not in the file. Include `keys` to get the last values of the keywords of an actor with `keys getFor=<actor> <keyword> ...`, and `hub` for the commands of Tron itself. See [Migrating an actor](#migrating-an-actor) for the migrated actors.
 
 | Option | Description |
 | --- | --- |
 | `-c`, `--config <FILE>` | YAML file with the actors. Defaults to `$SDSS_TRON_RMQ_BRIDGE_CONFIG`. |
 | `--tron-host <HOST>` | Host where Tron is running. Defaults to `$SDSS_TRON_RMQ_BRIDGE_TRON_HOST` or `localhost`. |
 | `--tron-port <PORT>` | Port for clients that do not log in. Defaults to `$SDSS_TRON_RMQ_BRIDGE_TRON_PORT` or 6093. |
+| `--listen-host <HOST>` | Address in which to wait for Tron to connect to the migrated actors. Defaults to `$SDSS_TRON_RMQ_BRIDGE_LISTEN_HOST` or `127.0.0.1`. Use `0.0.0.0` if Tron is running in another host. |
 | `--rabbitmq-url <URL>` | URL of RabbitMQ. Defaults to `$SDSS_TRON_RMQ_BRIDGE_RABBITMQ_URL` or `amqp://guest:guest@localhost:5672/%2f`. TLS (`amqps`) is not supported. |
 | `--exchange <NAME>` | Exchange shared with the actors. Defaults to `$SDSS_TRON_RMQ_BRIDGE_EXCHANGE` or `sdss_exchange`, as in CLU. |
 | `--debug` | Log debug messages, including the internal commands. |
 
-**Warning:** Tron does not check who sends the commands to this port, so anyone who can publish to the exchange can command the actors in the file. Restrict the access to RabbitMQ.
+**Warning:** Tron does not check who sends the commands to this port, so anyone who can publish to the exchange can command the actors in the file. In the same way, anyone who can connect to the ports of the migrated actors can command them. Restrict the access to RabbitMQ and to these ports.
 
-### Commands
+### Commands to legacy actors
 
 - Tron identifies a command with the name of the commander and a number. The bridge assigns a number to each command, and the replies have the original `command_id` and `commander_id`.
-- In Tron, the commander is `RMQ` followed by the name of the client, with the characters that Tron does not accept replaced with underscores (`RMQ.my_client`).
+- In Tron, the commander is `RMQ` followed by the name of the client, with the characters that Tron does not accept replaced with underscores (`RMQ.my_client`). For commands sent by a migrated actor it is `<actor>.<actor>`, or the original commander and the actor (`APO.jose.cherno`) if it is running a command from Tron.
 - Commands fail immediately if Tron is not connected. They are never sent later.
 - The commands that are running fail if the connection to Tron is lost, the actor disconnects from Tron, or the bridge is stopped. They may still be running in the actor.
 - The bridge uses the same queues as the actors (`<actor>_commands`), so it does not start if one of them is already connected to RabbitMQ.
 - `get_schema`, which CLU uses to load the model of an actor, always fails.
 
 If the connection to Tron or RabbitMQ is lost, the bridge connects again. The replies received while RabbitMQ is not available are not published.
+
+### Migrating an actor
+
+The bridge waits for Tron in one port for each migrated actor, and behaves as a legacy actor. To migrate an actor:
+
+1. Stop the legacy actor.
+2. In the configuration of Tron (`tron/config/<observatory>.json`), change the host and port of the actor to those of the bridge. The nub of the actor must be one of those for actors that use the `LegacyActor` class of CLU, such as `cherno`, `hal` or `jaeger`. Others, such as the one for the TCC, use a different protocol.
+3. Move the actor from `legacy` to `migrated` in the file of the bridge, and start the bridge again. The commands that are running through it fail.
+4. Start the actor in RabbitMQ.
+
+Other actors and clients do not need changes. To go back, undo the steps and run `hub startNubs <actor>` in Tron.
+
+- Tron does not connect to an actor by itself after it starts, so each time that the bridge connects to Tron it runs `hub startNubs` for the migrated actors that Tron has not connected to in three seconds.
+- The commands from Tron have the `commander_id` `tron.<commander>.<actor>`.
+- They fail immediately if the actor or the bridge are not connected to RabbitMQ. The ones running fail if the actor disconnects (it can take a few seconds), the connection to RabbitMQ is lost, or the bridge is stopped.
+- Tron receives all the replies of the actor, except the internal ones that are not to its own commands. The replies to commands sent from RabbitMQ are not associated with a command in Tron.
+- Keywords whose values are objects or nested lists cannot be represented in Tron and are not sent. The bridge logs a warning the first time.
+- The replies that Tron repeats from a migrated actor are not published to RabbitMQ again.
 
 ### Show the output of Tron
 

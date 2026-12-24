@@ -40,6 +40,7 @@ sha2 = "0.11"
 simplelog = "0.12"
 tokio = "1"
 ureq = { version = "3", default-features = false }
+uuid = { version = "1", features = ["v4"] }
 
 # Internal crates. Add new workspace crates here so they can depend on each other with
 # `sdss-foo = { workspace = true }`.
