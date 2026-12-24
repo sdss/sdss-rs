@@ -21,5 +21,6 @@ pub mod config;
 pub mod hub;
 pub mod keywords;
 pub mod message;
+pub mod schemas;
 pub mod server;
 pub mod value;

@@ -570,3 +570,45 @@ async fn tron_can_use_a_migrated_actor() {
     );
     assert_eq!(read_line(&mut stream).await, "");
 }
+
+#[tokio::test]
+async fn sends_the_schema_and_the_values_of_an_actor() {
+    let Some(mut options) = options("schemas") else {
+        return;
+    };
+    let actor = options.config.legacy[0].clone();
+    let directory = std::env::temp_dir().join(&options.exchange);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join(format!("{actor}.json")),
+        r#"{"type": "object", "properties": {"axePos": {}}}"#,
+    )
+    .unwrap();
+    options.config.schemas = Some(directory.clone());
+
+    let mut client = Client::connect(&options).await;
+    let tron = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bridge = Bridge::start(tron.local_addr().unwrap().port(), options);
+    let mut stream = accept(&tron).await;
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    client.command("get_schema", "uuid").await;
+    let reply = client.reply().await;
+    assert_eq!(reply.header("message_code").as_deref(), Some(":"));
+    let schema = reply.body()["schema"].as_str().unwrap().to_string();
+    let schema: Value = serde_json::from_str(&schema).unwrap();
+    assert_eq!(schema["properties"], json!({"axePos": {}}));
+
+    assert_eq!(
+        read_line(&mut stream).await,
+        format!("RMQ.bridge 60000 keys getFor={actor}\n")
+    );
+    stream
+        .write_all(format!("RMQ.bridge 60000 keys_{actor} i AxePos=1,2; text=a\n").as_bytes())
+        .await
+        .unwrap();
+    let reply = client.reply().await;
+    assert_eq!(reply.header("sender"), Some(actor));
+    assert_eq!(reply.body(), json!({"AxePos": [1, 2]}));
+    bridge.stop().await;
+}

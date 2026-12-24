@@ -50,6 +50,11 @@ impl Keywords {
             .map(|(_, value)| value)
     }
 
+    /// Removes the keywords for whose name the function returns false.
+    pub fn retain(&mut self, mut condition: impl FnMut(&str) -> bool) {
+        self.0.retain(|(name, _)| condition(name));
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

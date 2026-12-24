@@ -43,7 +43,7 @@ CLU clients and actors can then command the legacy actors as any other one, for 
 - Commands fail immediately if Tron is not connected. They are never sent later.
 - The commands that are running fail if the connection to Tron is lost, the actor disconnects from Tron, or the bridge is stopped. They may still be running in the actor.
 - The bridge uses the same queues as the actors (`<actor>_commands`), so it does not start if one of them is already connected to RabbitMQ.
-- `get_schema`, which CLU uses to load the model of an actor, always fails.
+- `get_schema`, which CLU uses to load the model of an actor, is answered by the bridge. See [Models](#models).
 
 If the connection to Tron or RabbitMQ is lost, the bridge connects again. The replies received while RabbitMQ is not available are not published.
 
@@ -64,6 +64,26 @@ Other actors and clients do not need changes. To go back, undo the steps and run
 - Tron receives all the replies of the actor, except the internal ones that are not to its own commands. The replies to commands sent from RabbitMQ are not associated with a command in Tron.
 - Keywords whose values are objects or nested lists cannot be represented in Tron and are not sent. The bridge logs a warning the first time.
 - The replies that Tron repeats from a migrated actor are not published to RabbitMQ again.
+
+### Models
+
+CLU clients can load the models of the legacy actors if the bridge has their JSON schemas. Export the keywords defined in [`actorkeys`](https://github.com/sdss/actorkeys) with [`uv`](https://docs.astral.sh/uv/):
+
+```console
+uv run scripts/export_schemas.py schemas/
+```
+
+It writes one file for each actor (`tcc.json`), or only for those listed after the directory. Then add the directory to the configuration file. If it is relative, it is from the directory of that file.
+
+```yaml
+legacy: [tcc, mcp, boss, keys]
+schemas: schemas/
+```
+
+- `get_schema` fails for the actors without a file. If a file is not valid, the bridge does not start. When `actorkeys` changes, export the schemas and start the bridge again.
+- One second after sending a schema, the bridge requests the current values of the keywords from Tron and publishes them, so that the model of the client is not empty. It works with any version of CLU. They are internal replies with `tron_cached`, and all the clients receive them.
+- Clients with a version of CLU that has the option `load_model_values` can also request the values themselves. In that case, include `keys` in `legacy`.
+- The bridge infers the types of the values from the text, so a string without quotes can be, for example, a number. The schemas allow this.
 
 ### Show the output of Tron
 

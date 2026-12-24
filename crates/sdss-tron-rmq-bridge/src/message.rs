@@ -88,12 +88,21 @@ impl Message {
     /// Creates the message that tells the commander that a command failed, on behalf of the
     /// actor.
     pub fn failure(command: Command, error: &str) -> Self {
+        Self::finish(command, 'f', "error", error)
+    }
+
+    /// Creates the message that finishes a `get_schema` command, on behalf of the actor.
+    pub fn schema(command: Command, schema: &str) -> Self {
+        Self::finish(command, ':', "schema", schema)
+    }
+
+    fn finish(command: Command, code: char, keyword: &str, value: &str) -> Self {
         let mut body = Keywords::default();
-        body.insert("error", Value::String(error.to_string()));
+        body.insert(keyword, Value::String(value.to_string()));
         Self {
             routing_key: routing_key(command.commander_id.as_deref()),
             headers: Headers {
-                message_code: 'f',
+                message_code: code,
                 commander_id: command.commander_id,
                 command_id: command.command_id,
                 sender: command.actor,

@@ -1,6 +1,6 @@
 //! The bridge between Tron and RabbitMQ.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::time::Duration;
@@ -16,6 +16,7 @@ use crate::client::{self, Event};
 use crate::commands::{Command, Commands};
 use crate::config::Config;
 use crate::message::Message;
+use crate::schemas::Schemas;
 use crate::server;
 
 /// Number of events from Tron that can be waiting to be processed.
@@ -30,6 +31,13 @@ const NUBS_DELAY: Duration = Duration::from_secs(3);
 
 /// Time to send the last replies to Tron when the bridge stops.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Time between sending the schema of an actor and requesting the values of its keywords. CLU
+/// ignores the ones that it receives before loading the schema.
+const VALUES_DELAY: Duration = Duration::from_secs(1);
+
+/// Commander of the commands that request the values of the keywords.
+const VALUES_COMMANDER: &str = "bridge.keys";
 
 /// Options of the bridge.
 #[derive(Debug, Clone)]
@@ -48,7 +56,8 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Runs the bridge until `shutdown` completes. It connects again if the connection to Tron or
 /// RabbitMQ is lost.
 ///
-/// It fails if RabbitMQ rejects the first connection, or a port is in use.
+/// It fails if RabbitMQ rejects the first connection, a port is in use, or a schema is not
+/// valid.
 pub async fn run(options: Options, shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
     let Options {
         config,
@@ -58,6 +67,10 @@ pub async fn run(options: Options, shutdown: impl Future<Output = ()>) -> anyhow
         rabbitmq_url,
         exchange,
     } = options;
+    let schemas = match &config.schemas {
+        Some(directory) => Schemas::read(directory, &config.legacy)?,
+        None => Schemas::default(),
+    };
     let settings = Settings {
         url: rabbitmq_url,
         exchange,
@@ -92,11 +105,12 @@ pub async fn run(options: Options, shutdown: impl Future<Output = ()>) -> anyhow
         client::run(&tron_host, tron_port, sender).await;
     }));
 
-    let mut state = State::new(config.migrated.into_keys().collect());
+    let mut state = State::new(config.migrated.into_keys().collect(), schemas);
     let mut checks = interval(CHECK_INTERVAL);
     checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut start_nubs_at = None;
     loop {
+        let values_at = state.next_values();
         tokio::select! {
             () = &mut shutdown => break,
             Some(event) = events.recv() => {
@@ -125,6 +139,10 @@ pub async fn run(options: Options, shutdown: impl Future<Output = ()>) -> anyhow
             {
                 start_nubs_at = None;
                 let messages = state.start_nubs();
+                link.publish(messages, &mut state.actors).await;
+            }
+            () = sleep_until(values_at.unwrap_or_else(Instant::now)), if values_at.is_some() => {
+                let messages = state.request_values(Instant::now());
                 link.publish(messages, &mut state.actors).await;
             }
             _ = checks.tick() => link.check(&state.actors),
@@ -302,14 +320,20 @@ struct State {
     commands: Commands,
     /// The migrated actors.
     actors: Actors,
+    /// Schemas of the legacy actors.
+    schemas: Schemas,
+    /// Legacy actors for which to request the values of the keywords, and when.
+    values: BTreeMap<String, Instant>,
 }
 
 impl State {
-    fn new(migrated: Vec<String>) -> Self {
+    fn new(migrated: Vec<String>, schemas: Schemas) -> Self {
         Self {
             tron: None,
             commands: Commands::new(migrated.clone()),
             actors: Actors::new(migrated),
+            schemas,
+            values: BTreeMap::new(),
         }
     }
 
@@ -332,7 +356,15 @@ impl State {
                     .map(|actors| self.commands.remove_disconnected(&actors))
                     .unwrap_or_default();
                 let command = self.commands.find(&reply);
-                let mut messages = vec![Message::new(reply, command)];
+                let is_values = command.as_ref().is_some_and(|command| {
+                    command.commander_id.as_deref() == Some(VALUES_COMMANDER)
+                });
+                let mut message = Message::new(reply, command);
+                if is_values {
+                    let actor = &message.headers.sender;
+                    self.schemas.retain_state(actor, &mut message.body);
+                }
+                let mut messages = vec![message];
                 messages.extend(disconnected.into_iter().map(|command| {
                     let error = interrupted("the actor was disconnected from Tron");
                     Message::failure(command, &error)
@@ -366,10 +398,16 @@ impl State {
         }
         // Sent by CLU to load the model of an actor. It is not a command of legacy actors.
         if command.command_string.trim() == "get_schema" {
-            return fail(
-                command,
-                "the schema of the actor is not available",
-            );
+            let Some(schema) = self.schemas.get(&command.actor) else {
+                return fail(
+                    command,
+                    "the schema of the actor is not available",
+                );
+            };
+            // If another client loads the schema, wait for it too.
+            let time = Instant::now() + VALUES_DELAY;
+            self.values.insert(command.actor.clone(), time);
+            return vec![Message::schema(command, schema)];
         }
         let Some(tron) = &self.tron else {
             return fail(command, "Tron is not connected");
@@ -401,6 +439,38 @@ impl State {
         })
     }
 
+    /// When to request the next values. If Tron is not connected, they are requested later.
+    fn next_values(&self) -> Option<Instant> {
+        self.tron.as_ref()?;
+        self.values.values().min().copied()
+    }
+
+    /// Requests the values stored by Tron for the actors whose time has passed. The replies
+    /// are published as any other, so that the clients update their models.
+    fn request_values(&mut self, now: Instant) -> Vec<Message> {
+        let mut actors = Vec::new();
+        self.values.retain(|actor, time| {
+            let wait = *time > now;
+            if !wait {
+                actors.push(actor.clone());
+            }
+            wait
+        });
+        actors
+            .into_iter()
+            .flat_map(|actor| {
+                self.handle_command(Command {
+                    actor: "keys".to_string(),
+                    // Without keywords, Tron returns all of them.
+                    command_string: format!("getFor={actor}"),
+                    command_id: None,
+                    commander_id: Some(VALUES_COMMANDER.to_string()),
+                    internal: true,
+                })
+            })
+            .collect()
+    }
+
     fn fail_all(&mut self, reason: &str) -> Vec<Message> {
         self.commands
             .remove_all()
@@ -428,7 +498,14 @@ mod tests {
     }
 
     fn connected() -> (State, mpsc::Receiver<String>) {
-        let mut state = State::new(vec!["cherno".to_string()]);
+        let mut schemas = Schemas::default();
+        schemas
+            .insert(
+                "boss",
+                r#"{"type": "object", "properties": {"a": {}, "text": {}}}"#,
+            )
+            .unwrap();
+        let mut state = State::new(vec!["cherno".to_string()], schemas);
         let (sender, lines) = mpsc::channel(1);
         assert!(state.handle_event(Event::Connected(sender)).is_empty());
         (state, lines)
@@ -537,6 +614,56 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn sends_the_schema_and_later_the_values() {
+        let (mut state, mut lines) = connected();
+        assert_eq!(state.next_values(), None);
+        let messages = state.handle_command(Command {
+            actor: "boss".to_string(),
+            ..command("get_schema")
+        });
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].headers.message_code, ':');
+        assert_eq!(messages[0].headers.sender, "boss");
+        assert_eq!(
+            messages[0].headers.command_id.as_deref(),
+            Some("uuid")
+        );
+        let schema = messages[0].body.get("schema").unwrap();
+        assert!(schema.as_str().unwrap().contains("properties"));
+
+        let time = state.next_values().unwrap();
+        assert!(state.request_values(Instant::now()).is_empty());
+        assert!(lines.try_recv().is_err());
+        assert!(state.request_values(time).is_empty());
+        assert_eq!(state.next_values(), None);
+        assert_eq!(
+            lines.try_recv().unwrap(),
+            "RMQ.bridge 60000 keys getFor=boss"
+        );
+
+        let line = r#"RMQ.bridge 60000 keys_boss i A=1; text="old"; b=2"#;
+        let messages = state.handle_event(reply(line));
+        assert_eq!(messages[0].headers.sender, "boss");
+        assert!(messages[0].headers.internal);
+        assert_eq!(json!(messages[0].body), json!({"A": 1}));
+    }
+
+    #[test]
+    fn values_wait_until_tron_is_connected() {
+        let (mut state, _lines) = connected();
+        state.handle_event(Event::Disconnected);
+        let messages = state.handle_command(Command {
+            actor: "boss".to_string(),
+            ..command("get_schema")
+        });
+        assert_eq!(messages[0].headers.message_code, ':');
+        assert_eq!(state.next_values(), None);
+        let (sender, _lines) = mpsc::channel(1);
+        state.handle_event(Event::Connected(sender));
+        assert!(state.next_values().is_some());
     }
 
     #[test]
