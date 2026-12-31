@@ -97,6 +97,7 @@ fn watch(args: WatchArgs) -> anyhow::Result<()> {
         args.directory,
         Duration::from_secs(args.interval),
         Duration::from_secs(args.min_age),
+        args.jobs as usize,
         local_copy,
     );
     if args.once {

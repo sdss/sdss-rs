@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use md5::{Digest, Md5};
 use sha2::Sha256;
@@ -40,7 +41,8 @@ const PAGE_SIZE: usize = 2;
 /// checked (the signing is tested against the AWS examples in the unit tests), but the
 /// access key must be `test-key`, or `no-delete-key`, which cannot delete objects.
 /// Objects whose key contains `corrupt` are sent with a byte changed. It expects
-/// path-style requests.
+/// path-style requests. Uploads whose key contains `concurrent` fail unless two of them
+/// are received at the same time.
 pub fn mock_s3() -> (String, Objects) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -110,6 +112,8 @@ fn handle(stream: TcpStream, objects: &Objects) {
                     || headers.get("x-amz-content-sha256") != Some(&sha256)
                 {
                     error(400, "BadDigest")
+                } else if key.contains("concurrent") && !wait_for_concurrent() {
+                    error(400, "NotConcurrent")
                 } else {
                     objects.lock().unwrap().insert(
                         key,
@@ -169,6 +173,20 @@ fn handle(stream: TcpStream, objects: &Objects) {
         };
         stream.write_all(&response).unwrap();
     }
+}
+
+/// Waits until two uploads have called this function. Returns `false` if it times out.
+fn wait_for_concurrent() -> bool {
+    static UPLOADS: AtomicUsize = AtomicUsize::new(0);
+    UPLOADS.fetch_add(1, Ordering::SeqCst);
+    let start = Instant::now();
+    while UPLOADS.load(Ordering::SeqCst) < 2 {
+        if start.elapsed() > Duration::from_secs(5) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
 }
 
 /// A `ListObjectsV2` response for the objects of `bucket` whose keys start with the

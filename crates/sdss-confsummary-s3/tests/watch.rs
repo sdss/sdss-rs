@@ -135,6 +135,30 @@ fn moves_files() {
 }
 
 #[test]
+fn uploads_files_concurrently() {
+    let (endpoint, objects) = mock_s3();
+    let dir = temp_dir("concurrent");
+    let copies = temp_dir("concurrent-copies");
+    // The mock server rejects the first upload unless another one is in progress.
+    for id in 1..=20 {
+        write_summary(
+            &dir.join(format!("confSummary-concurrent-{id}.parquet")),
+            "APO",
+            id,
+        );
+    }
+
+    let output = run_with(&dir, &endpoint, Some(&copies));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(objects.lock().unwrap().len(), 20);
+    assert_eq!(list_files(&copies).len(), 20);
+    assert!(list_files(&dir).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&copies).unwrap();
+}
+
+#[test]
 fn keeps_invalid_files() {
     let (endpoint, objects) = mock_s3();
     let dir = temp_dir("invalid");

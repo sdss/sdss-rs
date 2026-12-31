@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, bail};
@@ -62,9 +64,12 @@ pub struct Watchdog {
     directory: PathBuf,
     interval: Duration,
     min_age: Duration,
-    /// Where the uploaded files are also copied.
-    local_copy: Option<LocalCopy>,
-    retries: HashMap<PathBuf, Retry>,
+    /// Number of files processed at a time.
+    jobs: usize,
+    /// Where the uploaded files are also copied. The copies are made one at a time, so
+    /// that at most one of them blocks if the directory does not respond.
+    local_copy: Option<Mutex<LocalCopy>>,
+    retries: Mutex<HashMap<PathBuf, Retry>>,
     /// Whether listing the directory failed in the last poll, to log it only once.
     listing_failed: bool,
 }
@@ -75,6 +80,7 @@ impl Watchdog {
         directory: PathBuf,
         interval: Duration,
         min_age: Duration,
+        jobs: usize,
         local_copy: Option<LocalCopy>,
     ) -> Self {
         Self {
@@ -82,8 +88,9 @@ impl Watchdog {
             directory,
             interval,
             min_age,
-            local_copy,
-            retries: HashMap::new(),
+            jobs,
+            local_copy: local_copy.map(Mutex::new),
+            retries: Mutex::new(HashMap::new()),
             listing_failed: false,
         }
     }
@@ -96,8 +103,8 @@ impl Watchdog {
         }
     }
 
-    /// Processes the files in the directory once. Returns the number of files (or
-    /// directory listings) that failed.
+    /// Processes the files in the directory once, up to `jobs` at a time. Returns
+    /// the number of files (or directory listings) that failed.
     pub fn poll(&mut self) -> usize {
         let files = match list(&self.directory) {
             Ok(files) => {
@@ -118,70 +125,93 @@ impl Watchdog {
                 return 1;
             }
         };
-        self.retries.retain(|path, _| files.contains(path));
+        self.retries
+            .get_mut()
+            .unwrap()
+            .retain(|path, _| files.contains(path));
 
-        let mut failed = 0;
-        for path in files {
-            if interrupt::is_interrupted() {
-                break;
+        let failed = AtomicUsize::new(0);
+        let jobs = self.jobs.min(files.len());
+        let queue = Mutex::new(files.into_iter());
+        let this = &*self;
+        std::thread::scope(|scope| {
+            for _ in 0..jobs {
+                scope.spawn(|| {
+                    while !interrupt::is_interrupted() {
+                        let Some(path) = queue.lock().unwrap().next() else {
+                            break;
+                        };
+                        if !this.try_process(path) {
+                            failed.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                });
             }
-            let metadata = match std::fs::metadata(&path) {
-                Ok(metadata) => metadata,
-                // Deleted since it was listed.
-                Err(err) if err.kind() == ErrorKind::NotFound => continue,
-                Err(err) => {
-                    log::error!(
-                        "{}: failed to read its metadata: {err}",
-                        path.display()
-                    );
-                    failed += 1;
-                    continue;
-                }
-            };
-            let fingerprint = Fingerprint::of(&metadata);
-            if let Some(retry) = self.retries.get(&path)
-                && retry.fingerprint == fingerprint
-                && Instant::now() < retry.next
-            {
-                continue;
+        });
+        failed.into_inner()
+    }
+
+    /// Processes a file, unless it is too recent or it failed and it is not yet time to
+    /// try it again. If it fails, logs the error, schedules the retry and returns `false`.
+    fn try_process(&self, path: PathBuf) -> bool {
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            // Deleted since it was listed.
+            Err(err) if err.kind() == ErrorKind::NotFound => return true,
+            Err(err) => {
+                log::error!(
+                    "{}: failed to read its metadata: {err}",
+                    path.display()
+                );
+                return false;
             }
-            if !old_enough(&metadata, self.min_age) {
-                continue;
+        };
+        let fingerprint = Fingerprint::of(&metadata);
+        if let Some(retry) = self.retries.lock().unwrap().get(&path)
+            && retry.fingerprint == fingerprint
+            && Instant::now() < retry.next
+        {
+            return true;
+        }
+        if !old_enough(&metadata, self.min_age) {
+            return true;
+        }
+        // The lock on the retries must not be held while processing the file.
+        let result = self.process(&path, fingerprint);
+        let mut retries = self.retries.lock().unwrap();
+        match result {
+            Ok(Outcome::Moved) => {
+                retries.remove(&path);
+                true
             }
-            match self.process(&path, fingerprint) {
-                Ok(Outcome::Moved) => {
-                    self.retries.remove(&path);
-                }
-                Ok(Outcome::Postponed) => {}
-                Err(err) => {
-                    failed += 1;
-                    let failures = match self.retries.get(&path) {
-                        Some(retry) if retry.fingerprint == fingerprint => retry.failures + 1,
-                        _ => 1,
-                    };
-                    let delay = backoff(self.interval, failures);
-                    log::error!(
-                        "{}: {err:#}. Retrying in {} s.",
-                        path.display(),
-                        delay.as_secs()
-                    );
-                    self.retries.insert(
-                        path,
-                        Retry {
-                            fingerprint,
-                            failures,
-                            next: Instant::now() + delay,
-                        },
-                    );
-                }
+            Ok(Outcome::Postponed) => true,
+            Err(err) => {
+                let failures = match retries.get(&path) {
+                    Some(retry) if retry.fingerprint == fingerprint => retry.failures + 1,
+                    _ => 1,
+                };
+                let delay = backoff(self.interval, failures);
+                log::error!(
+                    "{}: {err:#}. Retrying in {} s.",
+                    path.display(),
+                    delay.as_secs()
+                );
+                retries.insert(
+                    path,
+                    Retry {
+                        fingerprint,
+                        failures,
+                        next: Instant::now() + delay,
+                    },
+                );
+                false
             }
         }
-        failed
     }
 
     /// Uploads a file, checks that the object in the bucket matches it, copies it to the
     /// local copy directory, if any, and deletes it.
-    fn process(&mut self, path: &Path, fingerprint: Fingerprint) -> anyhow::Result<Outcome> {
+    fn process(&self, path: &Path, fingerprint: Fingerprint) -> anyhow::Result<Outcome> {
         let file_name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -212,8 +242,9 @@ impl Watchdog {
 
         // The local copy is best effort: the file is already safe in the bucket, so a
         // failure must not keep it in the staging directory and upload it again.
-        if let Some(local_copy) = &mut self.local_copy {
-            match local_copy.copy(&relative, data) {
+        if let Some(local_copy) = &self.local_copy {
+            let result = local_copy.lock().unwrap().copy(&relative, data);
+            match result {
                 Ok(copy) => log::info!(
                     "{}: copied to {}.",
                     path.display(),

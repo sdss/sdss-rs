@@ -1,5 +1,11 @@
 # Changelog
 
+## Next release
+
+### ✨ Improved
+
+- `watch` now uploads several files at a time, 8 by default. Use the new `--jobs` option to change it.
+
 ## 0.1.0 - 2026-12-23
 
 ### 🚀 New

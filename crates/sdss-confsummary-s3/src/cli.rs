@@ -6,6 +6,9 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::s3::{BucketUrl, Endpoint};
 
+/// Largest number of objects transferred at a time.
+pub const MAX_JOBS: u64 = 64;
+
 /// Moves the Parquet confSummary files to an S3 bucket, and syncs the bucket to a local
 /// directory.
 ///
@@ -127,6 +130,17 @@ pub struct WatchArgs {
     )]
     pub min_age: u64,
 
+    /// Number of files uploaded at a time.
+    #[arg(
+        short,
+        long,
+        env = "SDSS_CONFSUMMARY_S3_WATCH_JOBS",
+        value_name = "N",
+        default_value_t = 8,
+        value_parser = clap::value_parser!(u64).range(1..=MAX_JOBS)
+    )]
+    pub jobs: u64,
+
     /// Existing local directory where each file is also copied after it is uploaded, with
     /// the same path as in the bucket (without the prefix). A copy that fails is logged
     /// but not retried, and never keeps the files from being moved to the bucket.
@@ -171,7 +185,7 @@ pub struct SyncArgs {
         env = "SDSS_CONFSUMMARY_S3_SYNC_JOBS",
         value_name = "N",
         default_value_t = 8,
-        value_parser = clap::value_parser!(u64).range(1..=64)
+        value_parser = clap::value_parser!(u64).range(1..=MAX_JOBS)
     )]
     pub jobs: u64,
 
@@ -227,6 +241,7 @@ mod tests {
         assert!(args.s3.endpoint_url.is_some());
         assert_eq!(args.local_copy, Some(PathBuf::from("/data/copy")));
         assert!(args.once);
+        assert_eq!(args.jobs, 8);
         assert!(
             Cli::try_parse_from([
                 "sdss-confsummary-s3",

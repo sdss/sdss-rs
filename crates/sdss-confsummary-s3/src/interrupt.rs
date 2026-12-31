@@ -1,4 +1,4 @@
-//! Ctrl-C and `SIGTERM` handling. The first signal stops `watch` after the file being
+//! Ctrl-C and `SIGTERM` handling. The first signal stops `watch` after the files being
 //! processed, and `sync` after the objects being downloaded; a second one exits
 //! immediately. A file interrupted before it is deleted is uploaded again on the next
 //! start, and an object interrupted before it is downloaded is downloaded by the next

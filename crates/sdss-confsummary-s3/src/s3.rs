@@ -13,6 +13,8 @@ use md5::Md5;
 use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use crate::cli::MAX_JOBS;
+
 /// The SHA-256 of an empty payload, for requests without a body.
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
@@ -214,6 +216,10 @@ impl Client {
             .tls_config(tls)
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
+            // Keep a connection for each job: by default only a few are kept, and the
+            // other jobs would have to connect again for each request.
+            .max_idle_connections(MAX_JOBS as usize)
+            .max_idle_connections_per_host(MAX_JOBS as usize)
             .user_agent(concat!(
                 env!("CARGO_PKG_NAME"),
                 "/",
