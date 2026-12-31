@@ -9,8 +9,8 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::SystemTime;
 
 use anyhow::{Context, bail};
@@ -20,8 +20,18 @@ use crate::check::CHECK_OBJECT;
 use crate::interrupt;
 use crate::s3::{self, Client, Object};
 
+/// What happened to an object.
+enum Outcome {
+    Downloaded,
+    UpToDate,
+    /// Not meant to be copied.
+    Skipped,
+}
+
 /// Copies the objects under the prefix of the bucket to `directory`, with up to `jobs`
-/// downloads at a time. Fails if any object failed, after trying all of them.
+/// downloads at a time. The objects are downloaded while the bucket is being listed,
+/// which can take long if it has many. Fails if the listing or any object failed, after
+/// trying all the objects listed.
 pub fn sync(client: &Client, directory: &Path, jobs: usize) -> anyhow::Result<()> {
     let bucket = client.bucket();
     // The trailing slash keeps `s3://bucket/prefix` from matching `prefix2/...`.
@@ -30,79 +40,100 @@ pub fn sync(client: &Client, directory: &Path, jobs: usize) -> anyhow::Result<()
     } else {
         format!("{}/", bucket.prefix)
     };
-    log::info!("Listing the objects in {bucket}.");
-    let objects = client.list_objects(&prefix)?;
 
-    let mut failed = 0;
-    let mut up_to_date = 0;
-    let mut pending = Vec::new();
-    for object in objects {
-        let Some(relative) = object.key.strip_prefix(&prefix) else {
-            continue;
-        };
-        // Directory markers and the object written by `check`.
-        if relative.is_empty() || relative.ends_with('/') || relative == CHECK_OBJECT {
-            continue;
-        }
-        let path = match local_path(directory, relative) {
-            Ok(path) => path,
-            Err(err) => {
-                log::error!("{}: {err:#}", client.url(&object.key));
-                failed += 1;
-                continue;
-            }
-        };
-        if is_up_to_date(&path, &object) {
-            up_to_date += 1;
-        } else {
-            pending.push((object, path));
-        }
-    }
-    log::info!(
-        "{} object(s) up to date, {} to download.",
-        up_to_date,
-        pending.len()
-    );
-
-    let failed = AtomicUsize::new(failed);
+    let failed = AtomicUsize::new(0);
+    let up_to_date = AtomicUsize::new(0);
     let downloaded = AtomicUsize::new(0);
-    let queue = Mutex::new(pending.iter());
-    std::thread::scope(|scope| {
-        for _ in 0..jobs.clamp(1, pending.len().max(1)) {
+    let (sender, receiver) = mpsc::channel::<Object>();
+    let receiver = Mutex::new(receiver);
+    log::info!("Listing the objects in {bucket}.");
+    let listing = std::thread::scope(|scope| {
+        for _ in 0..jobs.max(1) {
             scope.spawn(|| {
                 while !interrupt::is_interrupted() {
-                    let Some((object, path)) = queue.lock().unwrap().next() else {
+                    // Fails when the listing has ended and the queue is empty.
+                    let Ok(object) = receiver.lock().unwrap().recv() else {
                         break;
                     };
-                    let url = client.url(&object.key);
-                    match download(client, object, path) {
-                        Ok(()) => {
+                    match sync_object(client, directory, &prefix, &object) {
+                        Ok(Outcome::Downloaded) => {
                             downloaded.fetch_add(1, Ordering::Relaxed);
-                            log::info!("{url}: downloaded to {}.", path.display());
                         }
+                        Ok(Outcome::UpToDate) => {
+                            up_to_date.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Ok(Outcome::Skipped) => {}
                         Err(err) => {
                             failed.fetch_add(1, Ordering::Relaxed);
-                            log::error!("{url}: {err:#}");
+                            log::error!("{}: {err:#}", client.url(&object.key));
                         }
                     }
                 }
             });
         }
+
+        let mut listed = 0;
+        let result = client.list_objects(&prefix, |objects| {
+            listed += objects.len();
+            log::debug!("{listed} object(s) listed so far.");
+            for object in objects {
+                // Only fails if the receiver was dropped, and it outlives the threads.
+                let _ = sender.send(object);
+            }
+            !interrupt::is_interrupted()
+        });
+        // Lets the threads end once the queue is empty.
+        drop(sender);
+        if result.is_ok() && !interrupt::is_interrupted() {
+            log::info!("Finished listing: {listed} object(s).");
+        }
+        result
     });
 
     let downloaded = downloaded.into_inner();
+    let up_to_date = up_to_date.into_inner();
     let failed = failed.into_inner();
     if interrupt::is_interrupted() {
         bail!("interrupted after downloading {downloaded} object(s)");
     }
+    listing.with_context(|| {
+        format!("failed to list {bucket} ({failed} object(s) failed; {downloaded} downloaded)")
+    })?;
     if failed > 0 {
         bail!("{failed} object(s) failed; {downloaded} downloaded");
     }
     log::info!(
-        "Synced {bucket} to {}: {downloaded} object(s) downloaded.",
+        "Synced {bucket} to {}: {downloaded} object(s) downloaded, {up_to_date} up to date.",
         directory.display()
     );
     Ok(())
+}
+
+/// Downloads an object to its path in `directory`, unless it is up to date.
+fn sync_object(
+    client: &Client,
+    directory: &Path,
+    prefix: &str,
+    object: &Object,
+) -> anyhow::Result<Outcome> {
+    let Some(relative) = object.key.strip_prefix(prefix) else {
+        return Ok(Outcome::Skipped);
+    };
+    // Directory markers and the object written by `check`.
+    if relative.is_empty() || relative.ends_with('/') || relative == CHECK_OBJECT {
+        return Ok(Outcome::Skipped);
+    }
+    let path = local_path(directory, relative)?;
+    if is_up_to_date(&path, object) {
+        return Ok(Outcome::UpToDate);
+    }
+    download(client, object, &path)?;
+    log::info!(
+        "{}: downloaded to {}.",
+        client.url(&object.key),
+        path.display()
+    );
+    Ok(Outcome::Downloaded)
 }
 
 /// The local path of the key `relative` (relative to the prefix). Fails for keys that

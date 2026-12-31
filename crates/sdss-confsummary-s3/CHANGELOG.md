@@ -5,6 +5,7 @@
 ### ✨ Improved
 
 - `watch` now uploads several files at a time, 8 by default. Use the new `--jobs` option to change it.
+- `sync` now starts downloading the objects while the bucket is still being listed, instead of waiting for the full listing.
 
 ## 0.1.0 - 2026-12-23
 

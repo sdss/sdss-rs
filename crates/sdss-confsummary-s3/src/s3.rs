@@ -457,9 +457,14 @@ impl Client {
         std::io::copy(&mut reader, writer).with_context(|| format!("GET {url}: download failed"))
     }
 
-    /// Lists all the objects whose keys start with `prefix`, sorted by key.
-    pub fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<Object>> {
-        let mut objects = Vec::new();
+    /// Lists the objects whose keys start with `prefix`, sorted by key. Calls `on_page`
+    /// with the objects of each page as soon as it is received, and stops if it returns
+    /// `false`.
+    pub fn list_objects(
+        &self,
+        prefix: &str,
+        mut on_page: impl FnMut(Vec<Object>) -> bool,
+    ) -> anyhow::Result<()> {
         let mut token: Option<String> = None;
         loop {
             let mut query = vec![("list-type", "2"), ("prefix", prefix)];
@@ -486,13 +491,14 @@ impl Client {
                 );
             }
             let page = parse_list(&body).with_context(|| format!("GET {url}: invalid response"))?;
-            objects.extend(page.objects);
+            if !on_page(page.objects) {
+                return Ok(());
+            }
             match page.next_token {
                 Some(next) => token = Some(next),
-                None => break,
+                None => return Ok(()),
             }
         }
-        Ok(objects)
     }
 }
 

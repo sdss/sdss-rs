@@ -90,10 +90,11 @@ sdss-confsummary-s3 sync --bucket s3://<bucket>[/<prefix>] --directory /data/sds
 ```
 
 - Every object under the prefix is copied to the path of its key relative to the prefix. For example, with `--bucket s3://<bucket>/sdsscore`, the object `sdsscore/summary_files/apo/012XXX/0123XX/confSummaryF-12345.parquet` is copied to `/data/sdsscore/summary_files/apo/012XXX/0123XX/confSummaryF-12345.parquet`. The directory and its subdirectories are created as needed.
+- The objects are downloaded while the bucket is still being listed, so the first downloads start right away even if the bucket is large.
 - The modification time of each copy is set to the time the object was last modified. An object is skipped if its copy exists and has the same size and modification time (to the second), so only the objects that are new or have changed since the last sync are downloaded. A copy whose modification time has changed, for example because it was edited, is downloaded again.
 - Each object is downloaded to a hidden temporary file next to its copy, checked to have the size of the object and, unless it was uploaded in parts, an MD5 equal to its ETag, and only then moved into place, so a copy is never left incomplete.
 - Files in the directory that are not in the bucket are left alone, and nothing is deleted. Directory markers (keys ending in `/`), the object written by `check`, and keys that cannot be mapped to a path inside the directory (for example, with `..` components) are skipped.
-- An object that fails is logged and the sync continues with the rest. The command exits with an error if any object failed; it is downloaded again by the next sync.
+- An object that fails is logged and the sync continues with the rest. The command exits with an error if any object failed; it is downloaded again by the next sync. If the listing fails, the objects already listed are still downloaded and the command exits with an error.
 - `SIGINT` or `SIGTERM` stop the sync after the objects being downloaded.
 
 The credentials only need permission to list the bucket and get its objects (`s3:ListBucket` and `s3:GetObject`). Besides the options to connect to the bucket, `sync` takes:

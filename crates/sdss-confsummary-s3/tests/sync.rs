@@ -96,7 +96,7 @@ fn syncs_objects() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("0 object(s) up to date, 4 to download"),
+        stderr.contains("4 object(s) downloaded, 0 up to date"),
         "{stderr}"
     );
     assert_eq!(
@@ -124,7 +124,7 @@ fn syncs_objects() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("4 object(s) up to date, 0 to download"),
+        stderr.contains("0 object(s) downloaded, 4 up to date"),
         "{stderr}"
     );
 
@@ -154,7 +154,7 @@ fn syncs_objects() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("3 object(s) up to date, 1 to download"),
+        stderr.contains("1 object(s) downloaded, 3 up to date"),
         "{stderr}"
     );
     assert_eq!(std::fs::read(&summary).unwrap(), b"summary 12345");
@@ -172,7 +172,7 @@ fn syncs_objects() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("3 object(s) up to date, 1 to download"),
+        stderr.contains("1 object(s) downloaded, 3 up to date"),
         "{stderr}"
     );
     assert_eq!(
@@ -246,5 +246,51 @@ fn fails_if_listing_fails() {
     assert!(!output.status.success());
     assert!(stderr.contains("403"), "{stderr}");
     assert!(list_files(&dir).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn downloads_while_listing() {
+    let (endpoint, objects) = mock_s3();
+    // The mock server lists two objects per page, and does not send the second page until
+    // an object of the first one is downloaded.
+    for name in ["streamed-1", "streamed-2", "streamed-3"] {
+        insert(
+            &objects,
+            &format!("sdsscore/{name}"),
+            b"data",
+            "2026-12-01T10:00:00Z",
+        );
+    }
+    let dir = temp_dir("sync-streamed");
+    let output = run(&dir, &endpoint, "test-key", "1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        list_files(&dir),
+        ["streamed-1", "streamed-2", "streamed-3"]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn fails_if_listing_fails_midway() {
+    let (endpoint, objects) = mock_s3();
+    for name in ["unlistable-1", "unlistable-2", "unlistable-3"] {
+        insert(
+            &objects,
+            &format!("sdsscore/{name}"),
+            b"data",
+            "2026-12-01T10:00:00Z",
+        );
+    }
+    let dir = temp_dir("sync-unlistable");
+    let output = run(&dir, &endpoint, "test-key", "2");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("failed to list"), "{stderr}");
+    assert!(stderr.contains("2 downloaded"), "{stderr}");
+    // The objects already listed are still downloaded.
+    assert_eq!(list_files(&dir), ["unlistable-1", "unlistable-2"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -42,7 +42,9 @@ const PAGE_SIZE: usize = 2;
 /// access key must be `test-key`, or `no-delete-key`, which cannot delete objects.
 /// Objects whose key contains `corrupt` are sent with a byte changed. It expects
 /// path-style requests. Uploads whose key contains `concurrent` fail unless two of them
-/// are received at the same time.
+/// are received at the same time. After a key that contains `streamed`, the next page of a
+/// listing is only sent once an object with `streamed` in its key is downloaded, and after
+/// one that contains `unlistable` it fails.
 pub fn mock_s3() -> (String, Objects) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -112,7 +114,10 @@ fn handle(stream: TcpStream, objects: &Objects) {
                     || headers.get("x-amz-content-sha256") != Some(&sha256)
                 {
                     error(400, "BadDigest")
-                } else if key.contains("concurrent") && !wait_for_concurrent() {
+                } else if key.contains("concurrent") && {
+                    UPLOADS.fetch_add(1, Ordering::SeqCst);
+                    !wait_for(&UPLOADS, 2)
+                } {
                     error(400, "NotConcurrent")
                 } else {
                     objects.lock().unwrap().insert(
@@ -141,10 +146,20 @@ fn handle(stream: TcpStream, objects: &Objects) {
                     .to_vec(),
             },
             "GET" if query.get("list-type").is_some_and(|v| v == "2") => {
-                list(&objects.lock().unwrap(), &key, &query)
+                let after = query.get("continuation-token").map_or("", String::as_str);
+                if after.contains("unlistable")
+                    || (after.contains("streamed") && !wait_for(&STREAMED, 1))
+                {
+                    error(500, "InternalError")
+                } else {
+                    list(&objects.lock().unwrap(), &key, &query)
+                }
             }
             "GET" => match objects.lock().unwrap().get(&key) {
                 Some(object) => {
+                    if key.contains("streamed") {
+                        STREAMED.fetch_add(1, Ordering::SeqCst);
+                    }
                     let mut data = object.data.clone();
                     if key.contains("corrupt")
                         && let Some(byte) = data.last_mut()
@@ -175,12 +190,16 @@ fn handle(stream: TcpStream, objects: &Objects) {
     }
 }
 
-/// Waits until two uploads have called this function. Returns `false` if it times out.
-fn wait_for_concurrent() -> bool {
-    static UPLOADS: AtomicUsize = AtomicUsize::new(0);
-    UPLOADS.fetch_add(1, Ordering::SeqCst);
+/// Uploads received of objects with `concurrent` in their keys.
+static UPLOADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Downloads of objects with `streamed` in their keys.
+static STREAMED: AtomicUsize = AtomicUsize::new(0);
+
+/// Waits until `counter` reaches `count`. Returns `false` if it times out.
+fn wait_for(counter: &AtomicUsize, count: usize) -> bool {
     let start = Instant::now();
-    while UPLOADS.load(Ordering::SeqCst) < 2 {
+    while counter.load(Ordering::SeqCst) < count {
         if start.elapsed() > Duration::from_secs(5) {
             return false;
         }
