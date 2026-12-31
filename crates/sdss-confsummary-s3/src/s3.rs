@@ -12,8 +12,10 @@ use hmac::{Hmac, KeyInit, Mac};
 use md5::Md5;
 use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::unversioned::transport::DefaultConnector;
 
 use crate::cli::MAX_JOBS;
+use crate::resolver::CachingResolver;
 
 /// The SHA-256 of an empty payload, for requests without a body.
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -212,7 +214,7 @@ impl Client {
             .provider(TlsProvider::NativeTls)
             .root_certs(RootCerts::PlatformVerifier)
             .build();
-        let agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .tls_config(tls)
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
@@ -225,8 +227,12 @@ impl Client {
                 "/",
                 env!("CARGO_PKG_VERSION")
             ))
-            .build()
-            .into();
+            .build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            DefaultConnector::default(),
+            CachingResolver::default(),
+        );
         Self {
             agent,
             bucket,

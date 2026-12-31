@@ -1,5 +1,11 @@
 # Changelog
 
+## Next release
+
+### 🔧 Fixed
+
+- Resolve the name of the S3 host once every five minutes instead of for each request, which made all the commands very slow on hosts with a slow DNS server.
+
 ## 0.1.1 - 2026-12-30
 
 ### ✨ Improved

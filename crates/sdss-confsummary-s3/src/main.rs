@@ -5,6 +5,7 @@ mod check;
 mod cli;
 mod interrupt;
 mod local_copy;
+mod resolver;
 mod s3;
 mod summary;
 mod sync;
